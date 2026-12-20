@@ -1,0 +1,45 @@
+[package]
+name = "mitool-app"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+description = "Cross-platform GUI and CLI for Xiaomi devices (Linux, Windows, Android)"
+
+[lib]
+name = "mitool_app"
+crate-type = ["cdylib", "rlib"]
+
+[[bin]]
+name = "mitool"
+path = "src/main.rs"
+
+[dependencies]
+mitool-core = { path = "../mitool-core" }
+tokio.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+chrono.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+dirs.workspace = true
+hex.workspace = true
+url.workspace = true
+
+eframe.workspace = true
+egui.workspace = true
+clap.workspace = true
+qrcode.workspace = true
+image.workspace = true
+open.workspace = true
+
+[target.'cfg(not(target_os = "android"))'.dependencies]
+eframe = { workspace = true, features = ["accesskit", "wayland", "x11"] }
+rfd.workspace = true
+
+[target.'cfg(target_os = "android")'.dependencies]
+eframe = { workspace = true, features = ["android-native-activity"] }
+android-activity = { version = "0.6", features = ["native-activity"] }
+jni = "0.21"
+log = "0.4"

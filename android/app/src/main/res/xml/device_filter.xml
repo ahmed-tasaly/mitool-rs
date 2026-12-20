@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Xiaomi -->
+    <usb-device vendor-id="10007" />
+    <!-- Qualcomm -->
+    <usb-device vendor-id="1478" />
+    <!-- Google / Fastboot / ADB -->
+    <usb-device vendor-id="6353" />
+    <!-- Generic ADB/Fastboot interface class -->
+    <usb-device class="255" subclass="66" />
+</resources>

@@ -1,0 +1,118 @@
+use serde::{Deserialize, Serialize};
+use std::path::{Path, PathBuf};
+
+use crate::error::{MiError, Result};
+
+/// Persisted Xiaomi account authentication cookies for a given `sid`.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct PassToken {
+    #[serde(rename = "deviceId")]
+    pub device_id: String,
+    #[serde(rename = "passToken")]
+    pub pass_token: String,
+    #[serde(rename = "userId")]
+    pub user_id: String,
+}
+
+impl PassToken {
+    pub fn cookie_header(&self) -> String {
+        format!(
+            "deviceId={}; passToken={}; userId={}",
+            self.device_id, self.pass_token, self.user_id
+        )
+    }
+}
+
+/// Manages session persistence on disk (compatible with desktop config dirs and Android app storage).
+#[derive(Debug, Clone)]
+pub struct SessionStore {
+    base_dir: PathBuf,
+}
+
+impl SessionStore {
+    pub fn new(base_dir: impl Into<PathBuf>) -> Self {
+        Self {
+            base_dir: base_dir.into(),
+        }
+    }
+
+    /// Default platform-appropriate session directory.
+    pub fn default_dir() -> PathBuf {
+        dirs::config_dir()
+            .unwrap_or_else(|| PathBuf::from("."))
+            .join("mitool")
+            .join("sessions")
+    }
+
+    pub fn default_store() -> Self {
+        Self::new(Self::default_dir())
+    }
+
+    pub fn base_dir(&self) -> &Path {
+        &self.base_dir
+    }
+
+    pub fn session_path(&self, sid: &str) -> PathBuf {
+        self.base_dir.join(sid).join("session.json")
+    }
+
+    pub fn load(&self, sid: &str) -> Result<Option<PassToken>> {
+        let path = self.session_path(sid);
+        if !path.exists() {
+            return Ok(None);
+        }
+        let raw = std::fs::read_to_string(&path)?;
+        match serde_json::from_str::<PassToken>(&raw) {
+            Ok(token) => Ok(Some(token)),
+            Err(e) => {
+                // Match migate behavior: remove corrupted session file cleanly
+                let _ = std::fs::remove_file(&path);
+                Err(MiError::Auth(format!(
+                    "Session file for '{sid}' was corrupted and removed: {e}"
+                )))
+            }
+        }
+    }
+
+    pub fn save(&self, sid: &str, token: &PassToken) -> Result<()> {
+        let path = self.session_path(sid);
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        let json = serde_json::to_string_pretty(token)?;
+        std::fs::write(&path, json)?;
+        Ok(())
+    }
+
+    pub fn delete(&self, sid: &str) -> Result<bool> {
+        let path = self.session_path(sid);
+        if path.exists() {
+            std::fs::remove_file(&path)?;
+            Ok(true)
+        } else {
+            Ok(false)
+        }
+    }
+
+    /// List all saved sessions as `(sid, PassToken)`.
+    pub fn list_all(&self) -> Vec<(String, PassToken)> {
+        let mut results = Vec::new();
+        let Ok(entries) = std::fs::read_dir(&self.base_dir) else {
+            return results;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if !path.is_dir() {
+                continue;
+            }
+            let Some(sid) = path.file_name().and_then(|s| s.to_str()) else {
+                continue;
+            };
+            if let Ok(Some(token)) = self.load(sid) {
+                results.push((sid.to_string(), token));
+            }
+        }
+        results.sort_by(|a, b| a.0.cmp(&b.0));
+        results
+    }
+}

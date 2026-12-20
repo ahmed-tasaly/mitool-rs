@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=MiTool-RS
+Comment=Unified Xiaomi toolkit (Unlock, Mi Community, Flash, Mi Assistant, FCE)
+Exec=mitool
+Terminal=false
+Categories=Utility;Development;
+Keywords=xiaomi;fastboot;bootloader;hyperos;miui;flash;

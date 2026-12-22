@@ -1,7 +1,7 @@
 use flate2::read::GzDecoder;
 use serde::{Deserialize, Serialize};
 use std::fs::{self, File};
-use std::io::{Read, Write};
+use std::io::{BufReader, BufWriter, Read, Write};
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
@@ -193,13 +193,13 @@ where
     fs::create_dir_all(&dest)?;
 
     let total_compressed = fs::metadata(archive_path)?.len().max(1);
-    let file = File::open(archive_path)?;
+    let file = BufReader::with_capacity(256 * 1024, File::open(archive_path)?);
     let bytes_read = Arc::new(AtomicU64::new(0));
     let counting = CountingReader::new(file, bytes_read.clone());
     let gz = GzDecoder::new(counting);
     let mut archive = Archive::new(gz);
 
-    let mut copy_buf = vec![0u8; 64 * 1024];
+    let mut copy_buf = vec![0u8; 256 * 1024];
 
     for entry_res in archive.entries()? {
         let mut entry = entry_res?;
@@ -220,7 +220,7 @@ where
             if let Some(p) = target_path.parent() {
                 fs::create_dir_all(p)?;
             }
-            let mut out_file = File::create(&target_path)?;
+            let mut out_file = BufWriter::with_capacity(256 * 1024, File::create(&target_path)?);
             loop {
                 let n = entry.read(&mut copy_buf)?;
                 if n == 0 {
@@ -228,6 +228,7 @@ where
                 }
                 out_file.write_all(&copy_buf[..n])?;
             }
+            out_file.flush()?;
         }
         let read_so_far = bytes_read.load(Ordering::Relaxed).min(total_compressed);
         on_progress(read_so_far, total_compressed, &entry_name);

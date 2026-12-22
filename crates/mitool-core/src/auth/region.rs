@@ -1,5 +1,5 @@
 use crate::auth::config::{
-    build_http_client, parse_xiaomi_json, CONFIGURATION_URL, CONFIG_URL, REGION_URL,
+    parse_xiaomi_json, shared_stateless_client, CONFIGURATION_URL, CONFIG_URL, REGION_URL,
 };
 use crate::auth::session::PassToken;
 use crate::error::{MiError, Result};
@@ -38,7 +38,7 @@ pub fn zone_to_unlock_domain(zone: &str) -> Option<&'static str> {
 
 /// Fetch the account's registered region code (e.g. "US", "CN", "IN", "DE").
 pub async fn get_region(token: &PassToken) -> Result<String> {
-    let client = build_http_client()?;
+    let client = shared_stateless_client()?;
     let resp = client
         .get(REGION_URL)
         .header("Cookie", token.cookie_header())
@@ -94,7 +94,7 @@ pub fn match_zone_in_idc_json(json: &serde_json::Value, user_id: u64) -> Option<
 
 /// Look up the account's data center zone using numeric `userId`.
 pub async fn get_zone_by_user_id(user_id: u64) -> Result<Option<String>> {
-    let client = build_http_client()?;
+    let client = shared_stateless_client()?;
     let resp = client
         .get(CONFIGURATION_URL)
         .query(&[("keys", "idc")])
@@ -106,7 +106,7 @@ pub async fn get_zone_by_user_id(user_id: u64) -> Result<Option<String>> {
 
 /// Look up the account's data center zone using Xiaomi's `regionConfig` endpoint.
 pub async fn get_zone_by_region_config(region: &str) -> Result<Option<String>> {
-    let client = build_http_client()?;
+    let client = shared_stateless_client()?;
     let resp = client
         .get(CONFIG_URL)
         .query(&[("key", "regionConfig")])

@@ -149,9 +149,16 @@ pub async fn send_unlock_request(
     let signed_query = sign_params(path, params, &service.servicedata.ssecurity)?;
     let url = format!("{domain}{path}");
 
-    let client = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(30))
-        .build()?;
+    static UNLOCK_HTTP_CLIENT: std::sync::OnceLock<reqwest::Client> = std::sync::OnceLock::new();
+    let client = if let Some(c) = UNLOCK_HTTP_CLIENT.get() {
+        c
+    } else {
+        let built = reqwest::Client::builder()
+            .timeout(std::time::Duration::from_secs(30))
+            .build()?;
+        let _ = UNLOCK_HTTP_CLIENT.set(built);
+        UNLOCK_HTTP_CLIENT.get().expect("client initialized")
+    };
 
     let resp = client
         .post(&url)

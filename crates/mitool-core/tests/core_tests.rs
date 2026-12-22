@@ -24,7 +24,9 @@ use mitool_core::flash::script::{parse_flash_script_str, FlashStep};
 use mitool_core::unlock::codes::lookup_unlock_error;
 use mitool_core::unlock::crypto::{aes_cbc_decrypt, aes_cbc_encrypt, decrypt_response, sign_params, UNLOCK_IV};
 use mitool_core::usb::fastboot::{extract_token_from_response, FastbootResponse};
-use mitool_core::usb::sparse::{split_sparse_or_raw, SparseHeader, SPARSE_HEADER_MAGIC};
+use mitool_core::usb::sparse::{
+    for_each_sparse_chunk, split_sparse_or_raw, SparseHeader, SPARSE_HEADER_MAGIC,
+};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -342,5 +344,16 @@ fn test_fastboot_token_and_sparse_split() {
         let hdr = SparseHeader::parse(c).unwrap();
         assert_eq!(hdr.magic, SPARSE_HEADER_MAGIC);
     }
+
+    let mut streamed = 0usize;
+    for_each_sparse_chunk(&tmp, 32 * 1024, |chunk, idx, total| {
+        assert!(chunk.len() <= 32 * 1024);
+        assert!(idx < total.max(idx + 1));
+        assert_eq!(SparseHeader::parse(&chunk).unwrap().magic, SPARSE_HEADER_MAGIC);
+        streamed += 1;
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(streamed, chunks.len());
     let _ = std::fs::remove_file(&tmp);
 }

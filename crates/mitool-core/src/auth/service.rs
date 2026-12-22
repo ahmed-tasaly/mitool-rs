@@ -4,7 +4,9 @@ use serde::{Deserialize, Serialize};
 use sha1::{Digest, Sha1};
 use std::collections::HashMap;
 
-use crate::auth::config::{build_http_client, parse_xiaomi_json, SERVICELOGIN_URL};
+use crate::auth::config::{
+    parse_xiaomi_json, shared_no_redirect_client, shared_stateless_client, SERVICELOGIN_URL,
+};
 use crate::auth::session::PassToken;
 use crate::error::{MiError, Result};
 
@@ -49,7 +51,7 @@ pub async fn get_service(
     sid: &str,
     check_safe_address: bool,
 ) -> Result<ServiceAuth> {
-    let client = build_http_client()?;
+    let client = shared_stateless_client()?;
 
     let mut query = vec![("sid", sid.to_string()), ("_json", "true".to_string())];
     if check_safe_address {
@@ -113,11 +115,7 @@ pub async fn get_service(
     let redirect_url = format!("{location}{sep}clientSign={client_sign}");
 
     // Follow manually without redirects so we capture Set-Cookie headers on the target URL
-    let no_redirect_client = reqwest::Client::builder()
-        .redirect(reqwest::redirect::Policy::none())
-        .user_agent(crate::auth::config::DEFAULT_USER_AGENT)
-        .timeout(std::time::Duration::from_secs(30))
-        .build()?;
+    let no_redirect_client = shared_no_redirect_client()?;
 
     let resp2 = no_redirect_client
         .get(&redirect_url)

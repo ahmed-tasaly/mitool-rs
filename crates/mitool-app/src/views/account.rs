@@ -68,7 +68,7 @@ pub fn show(app: &mut MiToolApp, ui: &mut egui::Ui) {
         });
 
         let sid = app.account.selected_sid.clone();
-        let existing = app.session_store.load(&sid).ok().flatten();
+        let existing = app.cached_session(&sid).cloned();
         ui.separator();
         if let Some(tok) = existing {
             ui.horizontal(|ui| {
@@ -78,6 +78,7 @@ pub fn show(app: &mut MiToolApp, ui: &mut egui::Ui) {
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if danger_button(ui, "Log Out").clicked() {
                         let _ = app.session_store.delete(&sid);
+                        app.refresh_sessions();
                         app.log_info(format!("Logged out of {sid}"));
                         app.account.status_msg = Some(format!("Logged out of {sid}."));
                     }

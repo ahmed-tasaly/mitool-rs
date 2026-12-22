@@ -1,6 +1,5 @@
 use crate::app::{AppTab, MiToolApp};
 use crate::theme::{badge, card, primary_button, DANGER, MI_ORANGE, SUCCESS, TEXT_SECONDARY, WARNING};
-use mitool_core::auth::{SID_COMMUNITY, SID_UNLOCK};
 use mitool_core::usb::UsbInterfaceKind;
 
 pub fn show(app: &mut MiToolApp, ui: &mut egui::Ui) {
@@ -60,8 +59,8 @@ pub fn show(app: &mut MiToolApp, ui: &mut egui::Ui) {
                 });
             });
             ui.separator();
-            let unlock_tok = app.session_store.load(SID_UNLOCK).ok().flatten();
-            let comm_tok = app.session_store.load(SID_COMMUNITY).ok().flatten();
+            let unlock_tok = app.unlock_session.as_ref();
+            let comm_tok = app.community_session.as_ref();
 
             ui.horizontal(|ui| {
                 ui.label("Unlock API:");

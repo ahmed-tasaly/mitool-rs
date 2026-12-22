@@ -160,11 +160,37 @@ pub fn enumerate_usb_devices() -> Result<Vec<UsbDeviceInfo>> {
     Ok(found)
 }
 
+/// Optional Android USB Host FD provider (wired by `android_bridge::init` via JNI).
+#[cfg(target_os = "android")]
+static ANDROID_FD_PROVIDER: std::sync::OnceLock<Box<dyn Fn() -> Option<i32> + Send + Sync>> =
+    std::sync::OnceLock::new();
+
+#[cfg(target_os = "android")]
+pub fn set_android_fd_provider(provider: Box<dyn Fn() -> Option<i32> + Send + Sync>) {
+    let _ = ANDROID_FD_PROVIDER.set(provider);
+}
+
 /// Open the first matching USB interface (optionally filtered by serial number).
 pub fn open_usb_interface(
     target_kind: UsbInterfaceKind,
     serial_filter: Option<&str>,
 ) -> Result<UsbTransport> {
+    #[cfg(target_os = "android")]
+    if let Some(provider) = ANDROID_FD_PROVIDER.get() {
+        if let Some(raw_fd) = provider() {
+            use std::os::fd::FromRawFd;
+            // SAFETY: Android's `UsbDeviceConnection.getFileDescriptor()` owns the fd while
+            // open; duplicate it so `OwnedFd` can safely close independently.
+            let dup_fd = unsafe { libc_dup(raw_fd) };
+            if dup_fd >= 0 {
+                let owned = unsafe { std::os::fd::OwnedFd::from_raw_fd(dup_fd) };
+                if let Ok(t) = open_from_android_fd(owned, target_kind, 0, 0) {
+                    return Ok(t);
+                }
+            }
+        }
+    }
+
     let iter = nusb::list_devices().map_err(|e| MiError::Usb(format!("list_devices failed: {e}")))?;
 
     for dev_info in iter {
@@ -260,6 +286,12 @@ fn find_bulk_endpoints(device: &nusb::Device, intf_num: u8) -> Result<(u8, u8)> 
     Err(MiError::Usb(format!(
         "Could not locate bulk IN/OUT endpoints on interface {intf_num}"
     )))
+}
+
+#[cfg(target_os = "android")]
+extern "C" {
+    #[link_name = "dup"]
+    fn libc_dup(fd: i32) -> i32;
 }
 
 /// Open a USB transport from an already-permitted Android raw file descriptor (`UsbDeviceConnection.getFileDescriptor()`).

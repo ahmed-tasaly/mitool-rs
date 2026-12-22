@@ -41,5 +41,6 @@ rfd.workspace = true
 [target.'cfg(target_os = "android")'.dependencies]
 eframe = { workspace = true, features = ["android-native-activity"] }
 android-activity = { version = "0.6", features = ["native-activity"] }
+winit = "0.30"
 jni = "0.21"
 log = "0.4"

@@ -524,6 +524,12 @@ impl AuthClient {
         // Follow two non-redirect hops using the cookie-storing client? Wait: we want
         // to capture intermediate Location without auto-redirecting, using same cookie jar.
         let r1 = self.client.get(verify_loc).send().await?;
+        let status = r1.status();
+        if !(status.is_success() || status.is_redirection()) {
+            return Err(MiError::Auth(format!(
+                "2FA redirect failed with HTTP {status}"
+            )));
+        }
         let _ = r1.text().await;
 
         let init = self

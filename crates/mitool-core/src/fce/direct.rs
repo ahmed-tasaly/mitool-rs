@@ -1,6 +1,6 @@
 use flate2::write::DeflateDecoder;
 use std::fs::File;
-use std::io::{Seek, SeekFrom, Write};
+use std::io::{BufWriter, Seek, SeekFrom, Write};
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
@@ -30,7 +30,7 @@ where
 
     if entry.method == 8 {
         let end_pos = start_pos + comp_size;
-        let out_file = File::create(output_path)?;
+        let out_file = BufWriter::with_capacity(256 * 1024, File::create(output_path)?);
         let mut decoder = DeflateDecoder::new(out_file);
         let mut cur = start_pos;
         while cur < end_pos {

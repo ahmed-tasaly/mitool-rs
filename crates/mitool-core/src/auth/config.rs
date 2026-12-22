@@ -61,3 +61,49 @@ pub fn build_http_client() -> Result<reqwest::Client> {
         .build()
         .map_err(MiError::Network)
 }
+
+/// Shared stateless HTTP client (no shared cookie jar) for region/service lookups.
+pub fn shared_stateless_client() -> Result<&'static reqwest::Client> {
+    use reqwest::header::{HeaderMap, HeaderValue, ACCEPT, ACCEPT_LANGUAGE, USER_AGENT};
+    use std::sync::OnceLock;
+
+    static CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
+    if let Some(c) = CLIENT.get() {
+        return Ok(c);
+    }
+    let mut headers = HeaderMap::new();
+    headers.insert(USER_AGENT, HeaderValue::from_static(DEFAULT_USER_AGENT));
+    headers.insert(
+        ACCEPT,
+        HeaderValue::from_static("application/json;charset=UTF-8"),
+    );
+    headers.insert(
+        ACCEPT_LANGUAGE,
+        HeaderValue::from_static("en-US,en;q=0.9"),
+    );
+    let built = reqwest::Client::builder()
+        .default_headers(headers)
+        .timeout(std::time::Duration::from_secs(30))
+        .build()
+        .map_err(MiError::Network)?;
+    let _ = CLIENT.set(built);
+    Ok(CLIENT.get().expect("client initialized"))
+}
+
+/// Shared no-redirect client used when capturing `Set-Cookie` on Xiaomi login redirects.
+pub fn shared_no_redirect_client() -> Result<&'static reqwest::Client> {
+    use std::sync::OnceLock;
+
+    static CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
+    if let Some(c) = CLIENT.get() {
+        return Ok(c);
+    }
+    let built = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .user_agent(DEFAULT_USER_AGENT)
+        .timeout(std::time::Duration::from_secs(30))
+        .build()
+        .map_err(MiError::Network)?;
+    let _ = CLIENT.set(built);
+    Ok(CLIENT.get().expect("client initialized"))
+}

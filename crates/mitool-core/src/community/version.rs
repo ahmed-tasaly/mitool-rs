@@ -69,12 +69,19 @@ pub fn parse_version_from_play_html(html: &str) -> Option<AppVersion> {
 
 /// Fetch the latest Mi Community app version from Google Play, falling back to `5.4.11`.
 pub async fn fetch_latest_version() -> AppVersion {
-    let client = match reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(12))
-        .build()
-    {
-        Ok(c) => c,
-        Err(_) => return FALLBACK_VERSION,
+    static PLAY_HTTP_CLIENT: std::sync::OnceLock<reqwest::Client> = std::sync::OnceLock::new();
+    let client = match PLAY_HTTP_CLIENT.get() {
+        Some(c) => c,
+        None => {
+            let Ok(built) = reqwest::Client::builder()
+                .timeout(std::time::Duration::from_secs(12))
+                .build()
+            else {
+                return FALLBACK_VERSION;
+            };
+            let _ = PLAY_HTTP_CLIENT.set(built);
+            PLAY_HTTP_CLIENT.get().expect("client initialized")
+        }
     };
 
     match client.get(PLAY_STORE_URL).send().await {

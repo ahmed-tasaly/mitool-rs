@@ -3,7 +3,6 @@ use std::sync::Arc;
 
 use crate::app::{AppTab, MiToolApp};
 use crate::theme::{badge, card, danger_button, primary_button, DANGER, MI_ORANGE, SUCCESS, TEXT_SECONDARY, WARNING};
-use mitool_core::auth::SID_COMMUNITY;
 use mitool_core::community::{ApplyOutcome, StateOutcome};
 
 pub struct CommunityViewState {
@@ -52,7 +51,7 @@ pub fn show(app: &mut MiToolApp, ui: &mut egui::Ui) {
     );
     ui.add_space(10.0);
 
-    let has_session = app.session_store.load(SID_COMMUNITY).ok().flatten().is_some();
+    let has_session = app.community_session.is_some();
 
     card(ui, |ui| {
         ui.horizontal(|ui| {

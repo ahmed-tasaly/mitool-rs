@@ -1,6 +1,6 @@
 use crate::app::{AppTab, MiToolApp};
 use crate::theme::{badge, card, danger_button, primary_button, DANGER, MI_ORANGE, SUCCESS, TEXT_SECONDARY, WARNING};
-use mitool_core::auth::{ALL_ZONES, SID_UNLOCK};
+use mitool_core::auth::ALL_ZONES;
 use mitool_core::unlock::{all_unlock_codes, ClearDeviceNotice, UnlockResult};
 
 #[derive(Default)]
@@ -24,7 +24,7 @@ pub fn show(app: &mut MiToolApp, ui: &mut egui::Ui) {
     );
     ui.add_space(10.0);
 
-    let has_session = app.session_store.load(SID_UNLOCK).ok().flatten().is_some();
+    let has_session = app.unlock_session.is_some();
 
     card(ui, |ui| {
         ui.horizontal(|ui| {

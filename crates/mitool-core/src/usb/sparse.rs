@@ -1,5 +1,5 @@
 use std::fs::File;
-use std::io::{Read, Seek, SeekFrom};
+use std::io::{BufReader, Read, Seek, SeekFrom};
 use std::path::Path;
 
 use crate::error::{MiError, Result};
@@ -84,22 +84,46 @@ pub fn is_sparse_image(path: &Path) -> bool {
     u32::from_le_bytes(hdr) == SPARSE_HEADER_MAGIC
 }
 
-/// Split a raw or sparse image into one or more valid Fastboot download payloads,
-/// each strictly `<= max_download_size`.
-pub fn split_sparse_or_raw(path: &Path, max_download_size: usize) -> Result<Vec<Vec<u8>>> {
+/// Stream a raw or sparse image as one or more valid Fastboot download payloads,
+/// each strictly `<= max_download_size`, holding only one chunk in RAM at a time.
+///
+/// The callback receives `(chunk_bytes, chunk_index, total_chunks_estimate)`.
+pub fn for_each_sparse_chunk<F>(
+    path: &Path,
+    max_download_size: usize,
+    mut on_chunk: F,
+) -> Result<()>
+where
+    F: FnMut(Vec<u8>, usize, usize) -> Result<()>,
+{
     let file_len = std::fs::metadata(path)?.len() as usize;
     if file_len <= max_download_size {
-        return Ok(vec![std::fs::read(path)?]);
+        let data = std::fs::read(path)?;
+        return on_chunk(data, 0, 1);
     }
 
     if is_sparse_image(path) {
-        split_sparse_file(path, max_download_size)
+        stream_sparse_file(path, max_download_size, on_chunk)
     } else {
-        split_raw_as_sparse(path, max_download_size)
+        stream_raw_as_sparse(path, max_download_size, on_chunk)
     }
 }
 
-fn split_raw_as_sparse(path: &Path, max_download_size: usize) -> Result<Vec<Vec<u8>>> {
+/// Split a raw or sparse image into one or more valid Fastboot download payloads,
+/// each strictly `<= max_download_size`.
+pub fn split_sparse_or_raw(path: &Path, max_download_size: usize) -> Result<Vec<Vec<u8>>> {
+    let mut parts = Vec::new();
+    for_each_sparse_chunk(path, max_download_size, |chunk, _, _| {
+        parts.push(chunk);
+        Ok(())
+    })?;
+    Ok(parts)
+}
+
+fn stream_raw_as_sparse<F>(path: &Path, max_download_size: usize, mut on_chunk: F) -> Result<()>
+where
+    F: FnMut(Vec<u8>, usize, usize) -> Result<()>,
+{
     const BLK_SZ: usize = 4096;
     let file_len = std::fs::metadata(path)?.len() as usize;
     let total_blks = file_len.div_ceil(BLK_SZ) as u32;
@@ -112,9 +136,10 @@ fn split_raw_as_sparse(path: &Path, max_download_size: usize) -> Result<Vec<Vec<
         ));
     }
 
-    let mut f = File::open(path)?;
-    let mut parts = Vec::new();
+    let total_parts = file_len.div_ceil(max_payload).max(1);
+    let mut f = BufReader::with_capacity(256 * 1024, File::open(path)?);
     let mut offset_blks: u32 = 0;
+    let mut idx = 0usize;
 
     while (offset_blks as usize) * BLK_SZ < file_len {
         let rem_bytes = file_len - (offset_blks as usize) * BLK_SZ;
@@ -163,15 +188,23 @@ fn split_raw_as_sparse(path: &Path, max_download_size: usize) -> Result<Vec<Vec<
         ));
         buf.extend_from_slice(&data);
 
-        parts.push(buf);
+        on_chunk(buf, idx, total_parts)?;
+        idx += 1;
         offset_blks += chunk_blks;
     }
 
-    Ok(parts)
+    Ok(())
 }
 
-fn split_sparse_file(path: &Path, max_download_size: usize) -> Result<Vec<Vec<u8>>> {
-    let mut f = File::open(path)?;
+fn stream_sparse_file<F>(path: &Path, max_download_size: usize, mut on_chunk: F) -> Result<()>
+where
+    F: FnMut(Vec<u8>, usize, usize) -> Result<()>,
+{
+    let file_len = std::fs::metadata(path)?.len() as usize;
+    let total_est = file_len
+        .div_ceil(max_download_size.saturating_sub(SPARSE_HEADER_SIZE + CHUNK_HEADER_SIZE).max(1))
+        .max(1);
+    let mut f = BufReader::with_capacity(256 * 1024, File::open(path)?);
     let mut hdr_buf = [0u8; SPARSE_HEADER_SIZE];
     f.read_exact(&mut hdr_buf)?;
     let src_hdr = SparseHeader::parse(&hdr_buf)
@@ -182,18 +215,13 @@ fn split_sparse_file(path: &Path, max_download_size: usize) -> Result<Vec<Vec<u8
         f.seek(SeekFrom::Current(extra))?;
     }
 
-    let mut parts: Vec<Vec<u8>> = Vec::new();
     let mut cur_chunks: Vec<(u16, u32, Vec<u8>)> = Vec::new();
     let mut cur_size = SPARSE_HEADER_SIZE + CHUNK_HEADER_SIZE; // reserve for leading DONT_CARE
     let mut cur_start_blk: u32 = 0;
     let mut next_blk: u32 = 0;
+    let mut part_idx = 0usize;
 
-    let flush = |parts: &mut Vec<Vec<u8>>,
-                 chunks: &mut Vec<(u16, u32, Vec<u8>)>,
-                 start_blk: u32| {
-        if chunks.is_empty() {
-            return;
-        }
+    let build_part = |chunks: &mut Vec<(u16, u32, Vec<u8>)>, start_blk: u32| -> Vec<u8> {
         let has_lead = start_blk > 0;
         let total_chunks = chunks.len() as u32 + if has_lead { 1 } else { 0 };
         let hdr = SparseHeader {
@@ -224,7 +252,7 @@ fn split_sparse_file(path: &Path, max_download_size: usize) -> Result<Vec<Vec<u8
             ));
             out.extend_from_slice(&payload);
         }
-        parts.push(out);
+        out
     };
 
     for _ in 0..src_hdr.total_chunks {
@@ -247,7 +275,9 @@ fn split_sparse_file(path: &Path, max_download_size: usize) -> Result<Vec<Vec<u8
 
         let chunk_wire_size = CHUNK_HEADER_SIZE + payload_len;
         if !cur_chunks.is_empty() && cur_size + chunk_wire_size > max_download_size {
-            flush(&mut parts, &mut cur_chunks, cur_start_blk);
+            let part = build_part(&mut cur_chunks, cur_start_blk);
+            on_chunk(part, part_idx, total_est)?;
+            part_idx += 1;
             cur_start_blk = next_blk;
             cur_size = SPARSE_HEADER_SIZE + CHUNK_HEADER_SIZE;
         }
@@ -260,6 +290,9 @@ fn split_sparse_file(path: &Path, max_download_size: usize) -> Result<Vec<Vec<u8
         next_blk += chunk_sz;
     }
 
-    flush(&mut parts, &mut cur_chunks, cur_start_blk);
-    Ok(parts)
+    if !cur_chunks.is_empty() {
+        let part = build_part(&mut cur_chunks, cur_start_blk);
+        on_chunk(part, part_idx, part_idx + 1)?;
+    }
+    Ok(())
 }

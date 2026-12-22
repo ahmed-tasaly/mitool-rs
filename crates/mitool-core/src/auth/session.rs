@@ -1,7 +1,15 @@
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 
 use crate::error::{MiError, Result};
+
+static DEFAULT_SESSION_DIR_OVERRIDE: OnceLock<PathBuf> = OnceLock::new();
+
+/// Override the default session directory (used by Android to point at app `filesDir`).
+pub fn set_default_session_dir(dir: PathBuf) {
+    let _ = DEFAULT_SESSION_DIR_OVERRIDE.set(dir);
+}
 
 /// Persisted Xiaomi account authentication cookies for a given `sid`.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -38,6 +46,9 @@ impl SessionStore {
 
     /// Default platform-appropriate session directory.
     pub fn default_dir() -> PathBuf {
+        if let Some(dir) = DEFAULT_SESSION_DIR_OVERRIDE.get() {
+            return dir.clone();
+        }
         dirs::config_dir()
             .unwrap_or_else(|| PathBuf::from("."))
             .join("mitool")

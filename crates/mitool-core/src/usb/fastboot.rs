@@ -2,7 +2,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use crate::error::{MiError, Result};
-use crate::usb::sparse::split_sparse_or_raw;
+use crate::usb::sparse::for_each_sparse_chunk;
 use crate::usb::transport::{open_usb_interface, UsbDeviceInfo, UsbInterfaceKind, UsbTransport};
 
 const FASTBOOT_CMD_TIMEOUT: Duration = Duration::from_secs(30);
@@ -215,7 +215,7 @@ impl FastbootClient {
         self.command("oem unlock").await
     }
 
-    /// Flash a partition from disk, automatically splitting into sparse chunks if larger than `max-download-size`.
+    /// Flash a partition from disk, streaming sparse chunks bounded to avoid OOM on large images.
     pub async fn flash_partition<F>(
         &self,
         partition: &str,
@@ -225,22 +225,43 @@ impl FastbootClient {
     where
         F: FnMut(usize, usize),
     {
-        let max_dl = self.get_max_download_size().await.max(16 * 1024 * 1024);
-        let chunks = split_sparse_or_raw(image_path, max_dl)?;
-        let total_bytes: usize = chunks.iter().map(|c| c.len()).sum();
-        let mut completed_bytes = 0usize;
+        let max_dl = self
+            .get_max_download_size()
+            .await
+            .clamp(16 * 1024 * 1024, 128 * 1024 * 1024);
+        let file_len = std::fs::metadata(image_path)?.len() as usize;
+        let path_owned = image_path.to_path_buf();
 
-        for chunk in chunks {
+        let (tx, mut rx) = tokio::sync::mpsc::channel::<Result<Vec<u8>>>(1);
+        let producer = tokio::task::spawn_blocking(move || {
+            let res = for_each_sparse_chunk(&path_owned, max_dl, |chunk, _, _| {
+                tx.blocking_send(Ok(chunk))
+                    .map_err(|_| MiError::Cancelled)?;
+                Ok(())
+            });
+            if let Err(e) = res {
+                let _ = tx.blocking_send(Err(e));
+            }
+        });
+
+        let mut completed_bytes = 0usize;
+        let mut total_est = file_len.max(1);
+        while let Some(item) = rx.recv().await {
+            let chunk = item?;
             let chunk_base = completed_bytes;
+            total_est = total_est.max(chunk_base + chunk.len());
             self.download(&chunk, |sent, _tot| {
-                on_progress(chunk_base + sent, total_bytes);
+                on_progress((chunk_base + sent).min(total_est), total_est);
             })
             .await?;
             self.command_with_timeout(&format!("flash:{partition}"), FASTBOOT_FLASH_TIMEOUT)
                 .await?;
             completed_bytes += chunk.len();
-            on_progress(completed_bytes, total_bytes);
+            on_progress(completed_bytes.min(total_est), total_est);
         }
+
+        let _ = producer.await;
+        on_progress(total_est, total_est);
         Ok(())
     }
 

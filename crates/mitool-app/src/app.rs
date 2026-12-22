@@ -155,6 +155,8 @@ pub struct MiToolApp {
     rx: mpsc::UnboundedReceiver<AppEvent>,
     auth_client: Arc<tokio::sync::Mutex<Option<AuthClient>>>,
     pub session_store: SessionStore,
+    pub unlock_session: Option<PassToken>,
+    pub community_session: Option<PassToken>,
     pub diagnostics: PlatformDiagnostics,
     pub devices: Vec<UsbDeviceInfo>,
     pub active_tab: AppTab,
@@ -180,12 +182,18 @@ impl MiToolApp {
         let diagnostics = platform_diagnostics();
         let devices = enumerate_usb_devices().unwrap_or_default();
 
+        let session_store = SessionStore::default_store();
+        let unlock_session = session_store.load(SID_UNLOCK).ok().flatten();
+        let community_session = session_store.load(SID_COMMUNITY).ok().flatten();
+
         let mut app = Self {
             rt,
             tx,
             rx,
             auth_client: Arc::new(tokio::sync::Mutex::new(None)),
-            session_store: SessionStore::default_store(),
+            session_store,
+            unlock_session,
+            community_session,
             diagnostics,
             devices,
             active_tab: AppTab::Dashboard,
@@ -205,6 +213,19 @@ impl MiToolApp {
             app.diagnostics.arch
         ));
         app
+    }
+
+    pub fn refresh_sessions(&mut self) {
+        self.unlock_session = self.session_store.load(SID_UNLOCK).ok().flatten();
+        self.community_session = self.session_store.load(SID_COMMUNITY).ok().flatten();
+    }
+
+    pub fn cached_session(&self, sid: &str) -> Option<&PassToken> {
+        match sid {
+            SID_UNLOCK => self.unlock_session.as_ref(),
+            SID_COMMUNITY => self.community_session.as_ref(),
+            _ => None,
+        }
     }
 
     pub fn log_info(&mut self, msg: impl Into<String>) {
@@ -868,6 +889,7 @@ impl MiToolApp {
                     self.account.busy = false;
                     match result {
                         Ok(tok) => {
+                            self.refresh_sessions();
                             self.account.qr_texture = None;
                             self.account.status_msg =
                                 Some(format!("Logged in to {sid} as userId {}", tok.user_id));
@@ -886,6 +908,7 @@ impl MiToolApp {
                             if let Err(e) = self.session_store.save(&sid, &tok) {
                                 self.log_err(format!("Failed saving session: {e}"));
                             }
+                            self.refresh_sessions();
                             self.account.captcha_texture = None;
                             self.account.two_fa_options.clear();
                             self.account.status_msg =

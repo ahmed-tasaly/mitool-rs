@@ -1,7 +1,7 @@
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::fs::File;
-use std::io::{Read, Seek, SeekFrom, Write};
+use std::io::{BufWriter, Read, Seek, SeekFrom, Write};
 use std::path::Path;
 use std::time::{Duration, Instant};
 
@@ -530,45 +530,51 @@ impl MiAssistantClient {
             .await?;
 
         let tmp_path = local_path.with_extension("part");
-        let mut out_file = File::create(&tmp_path)?;
+        let mut out_file = BufWriter::with_capacity(256 * 1024, File::create(&tmp_path)?);
         let mut buf: Vec<u8> = Vec::new();
+        let mut cursor: usize = 0;
         let mut total_written: u64 = 0;
         let mut last_activity = Instant::now();
         let mut closed = false;
 
         let res: Result<u64> = async {
             loop {
-                while buf.len() >= 4 {
-                    let tag = &buf[..4];
+                while buf.len() - cursor >= 4 {
+                    let rem = &buf[cursor..];
+                    let tag = &rem[..4];
                     match tag {
                         b"DONE" => return Ok(total_written),
                         b"FAIL" => {
-                            if buf.len() < 8 {
+                            if rem.len() < 8 {
                                 break;
                             }
-                            let n = u32::from_le_bytes(buf[4..8].try_into().unwrap()) as usize;
-                            if buf.len() < 8 + n {
+                            let n = u32::from_le_bytes(rem[4..8].try_into().unwrap()) as usize;
+                            if rem.len() < 8 + n {
                                 break;
                             }
-                            let msg = String::from_utf8_lossy(&buf[8..8 + n]).to_string();
+                            let msg = String::from_utf8_lossy(&rem[8..8 + n]).to_string();
                             return Err(MiError::Adb(format!("RCV2 failed: {msg}")));
                         }
                         b"DATA" => {
-                            if buf.len() < 8 {
+                            if rem.len() < 8 {
                                 break;
                             }
-                            let n = u32::from_le_bytes(buf[4..8].try_into().unwrap()) as usize;
+                            let n = u32::from_le_bytes(rem[4..8].try_into().unwrap()) as usize;
                             if n > ADB_MAX_DATA as usize {
                                 return Err(MiError::Adb(format!(
                                     "Invalid RCV2 block size: {n}"
                                 )));
                             }
-                            if buf.len() < 8 + n {
+                            if rem.len() < 8 + n {
                                 break;
                             }
-                            out_file.write_all(&buf[8..8 + n])?;
+                            out_file.write_all(&rem[8..8 + n])?;
                             total_written += n as u64;
-                            buf.drain(..8 + n);
+                            cursor += 8 + n;
+                            if cursor >= 65_536 {
+                                buf.drain(..cursor);
+                                cursor = 0;
+                            }
                             on_progress(total_written);
                         }
                         other => {
@@ -615,8 +621,9 @@ impl MiAssistantClient {
         }
         .await;
 
+        let flush_res = out_file.flush();
         drop(out_file);
-        match res {
+        match res.and_then(|bytes| flush_res.map(|_| bytes).map_err(MiError::Io)) {
             Ok(bytes) => {
                 std::fs::rename(&tmp_path, local_path)?;
                 Ok(bytes)

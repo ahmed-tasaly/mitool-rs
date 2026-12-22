@@ -92,13 +92,20 @@ pub fn ota_decrypt(body_b64: &str) -> Result<serde_json::Value> {
 
 /// Verify and decrypt Xiaomi's RSA PKCS#1 Type 1 signed `Validate` blob.
 pub fn validate_decrypt(validate_b64: &str) -> Result<serde_json::Value> {
-    let n = BigUint::parse_bytes(XIAOMI_OTA_RSA_MODULUS_HEX.as_bytes(), 16)
-        .ok_or_else(|| MiError::Crypto("Invalid embedded RSA modulus".into()))?;
+    static RSA_MODULUS: std::sync::OnceLock<BigUint> = std::sync::OnceLock::new();
+    let n = if let Some(cached) = RSA_MODULUS.get() {
+        cached
+    } else {
+        let parsed = BigUint::parse_bytes(XIAOMI_OTA_RSA_MODULUS_HEX.as_bytes(), 16)
+            .ok_or_else(|| MiError::Crypto("Invalid embedded RSA modulus".into()))?;
+        let _ = RSA_MODULUS.set(parsed);
+        RSA_MODULUS.get().expect("modulus initialized")
+    };
     let e = BigUint::from(XIAOMI_OTA_RSA_EXPONENT);
 
     let enc_bytes = B64.decode(validate_b64.trim())?;
     let c = BigUint::from_bytes_be(&enc_bytes);
-    let m = c.modpow(&e, &n);
+    let m = c.modpow(&e, n);
 
     let key_size_bytes = n.bits().div_ceil(8) as usize;
     let m_bytes = m.to_bytes_be();
@@ -198,10 +205,17 @@ pub async fn validate_request(info: &HashMap<String, String>, md5: &str) -> Resu
     let q = urlencoding::encode(&ota_encrypt(&payload)?).into_owned();
     let body = format!("q={q}&t=&s=1");
 
-    let client = reqwest::Client::builder()
-        .connect_timeout(std::time::Duration::from_secs(10))
-        .timeout(std::time::Duration::from_secs(30))
-        .build()?;
+    static OTA_HTTP_CLIENT: std::sync::OnceLock<reqwest::Client> = std::sync::OnceLock::new();
+    let client = if let Some(c) = OTA_HTTP_CLIENT.get() {
+        c
+    } else {
+        let built = reqwest::Client::builder()
+            .connect_timeout(std::time::Duration::from_secs(10))
+            .timeout(std::time::Duration::from_secs(30))
+            .build()?;
+        let _ = OTA_HTTP_CLIENT.set(built);
+        OTA_HTTP_CLIENT.get().expect("client initialized")
+    };
 
     let resp = client
         .post(OTA_UPDATE_URL)

@@ -1,5 +1,4 @@
 use serde::{Deserialize, Serialize};
-use std::path::Path;
 
 pub const UDEV_RULES_PATH: &str = "/etc/udev/rules.d/51-mitool.rules";
 
@@ -20,7 +19,7 @@ pub struct PlatformDiagnostics {
 pub fn is_udev_rules_installed() -> bool {
     #[cfg(target_os = "linux")]
     {
-        if let Ok(content) = std::fs::read_to_string(Path::new(UDEV_RULES_PATH)) {
+        if let Ok(content) = std::fs::read_to_string(std::path::Path::new(UDEV_RULES_PATH)) {
             return content.contains("2717") && content.contains("18d1");
         }
         false

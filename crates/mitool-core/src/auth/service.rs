@@ -5,7 +5,8 @@ use sha1::{Digest, Sha1};
 use std::collections::HashMap;
 
 use crate::auth::config::{
-    parse_xiaomi_json, shared_no_redirect_client, shared_stateless_client, SERVICELOGIN_URL,
+    extract_cookies_from_headers, parse_xiaomi_json, shared_no_redirect_client,
+    shared_stateless_client, SERVICELOGIN_URL,
 };
 use crate::auth::session::PassToken;
 use crate::error::{MiError, Result};
@@ -123,16 +124,7 @@ pub async fn get_service(
         .send()
         .await?;
 
-    let mut cookies = HashMap::new();
-    for val in resp2.headers().get_all(reqwest::header::SET_COOKIE) {
-        if let Ok(s) = val.to_str() {
-            if let Some(pair) = s.split(';').next() {
-                if let Some((k, v)) = pair.split_once('=') {
-                    cookies.insert(k.trim().to_string(), v.trim().to_string());
-                }
-            }
-        }
-    }
+    let mut cookies = extract_cookies_from_headers(resp2.headers());
 
     // If the response redirected, follow once to collect any cookies set on the final hop
     if cookies.is_empty() {

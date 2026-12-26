@@ -4,17 +4,18 @@ pub mod payload;
 pub mod range_client;
 pub mod zip_parser;
 
-pub use direct::extract_direct;
+pub use direct::{extract_direct, extract_direct_cancellable};
 pub use fasturl::{fasturl, XIAOMI_FAST_DOMAIN};
 pub use payload::{
-    decompress_payload_op, extract_payload_partition, list_payload_partitions,
-    parse_payload_manifest, PayloadOp, PartitionSummary,
+    decompress_payload_op, extract_payload_partition, extract_payload_partition_cancellable,
+    list_payload_partitions, parse_payload_manifest, PartitionSummary, PayloadOp,
 };
 pub use range_client::{HttpRangeClient, RangeReader, SubRangeClient};
 pub use zip_parser::{RemoteZipEntry, RemoteZipParser};
 
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 
 use crate::error::{MiError, Result};
@@ -135,12 +136,45 @@ fn collect_items<'a>(
     })
 }
 
+/// Validate and extract a safe single-component filename for FCE output.
+pub fn safe_output_filename(target_filename: &str) -> Result<String> {
+    let trimmed = target_filename.trim();
+    if trimmed.is_empty()
+        || trimmed == "."
+        || trimmed == ".."
+        || trimmed.contains('/')
+        || trimmed.contains('\\')
+        || trimmed.contains('\0')
+    {
+        return Err(MiError::Validation(format!(
+            "Unsafe output filename: '{target_filename}'"
+        )));
+    }
+    Ok(trimmed.to_string())
+}
+
 /// Extract a single file or `payload.bin` partition from a remote firmware ZIP without downloading the whole archive.
 pub async fn extract_remote_item<F>(
     url: &str,
     target_filename: &str,
     out_dir: &Path,
     concurrency: usize,
+    on_progress: F,
+) -> Result<PathBuf>
+where
+    F: FnMut(u64, u64) + Send,
+{
+    extract_remote_item_cancellable(url, target_filename, out_dir, concurrency, None, on_progress)
+        .await
+}
+
+/// Cancellable variant of `extract_remote_item`.
+pub async fn extract_remote_item_cancellable<F>(
+    url: &str,
+    target_filename: &str,
+    out_dir: &Path,
+    concurrency: usize,
+    cancel: Option<Arc<AtomicBool>>,
     mut on_progress: F,
 ) -> Result<PathBuf>
 where
@@ -151,24 +185,24 @@ where
             "Invalid URL: must start with http:// or https://".into(),
         ));
     }
+    let safe_name = safe_output_filename(target_filename)?;
     std::fs::create_dir_all(out_dir)?;
     let effective = fasturl(url);
     let client: Arc<dyn RangeReader> = Arc::new(HttpRangeClient::new(&effective, concurrency.max(1))?);
     let mut parser = RemoteZipParser::new(client.clone());
     parser.parse().await?;
 
-    let out_path = out_dir.join(target_filename);
-    let partition_name = target_filename
-        .strip_suffix(".img")
-        .unwrap_or(target_filename);
+    let out_path = out_dir.join(&safe_name);
+    let partition_name = safe_name.strip_suffix(".img").unwrap_or(&safe_name);
 
     let found = find_and_extract(
         client,
         &parser,
-        target_filename,
+        &safe_name,
         partition_name,
         &out_path,
         concurrency.max(1),
+        cancel,
         &mut on_progress,
     )
     .await?;
@@ -177,11 +211,12 @@ where
         Ok(out_path)
     } else {
         Err(MiError::Archive(format!(
-            "'{target_filename}' not found in remote archive (searched payload.bin and nested ZIPs)"
+            "'{safe_name}' not found in remote archive (searched payload.bin and nested ZIPs)"
         )))
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn find_and_extract<'a>(
     client: Arc<dyn RangeReader>,
     parser: &'a RemoteZipParser,
@@ -189,6 +224,7 @@ fn find_and_extract<'a>(
     partition_name: &'a str,
     out_path: &'a Path,
     concurrency: usize,
+    cancel: Option<Arc<AtomicBool>>,
     on_progress: &'a mut (dyn FnMut(u64, u64) + Send),
 ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<bool>> + Send + 'a>> {
     Box::pin(async move {
@@ -201,26 +237,35 @@ fn find_and_extract<'a>(
         });
 
         if let Some(real_name) = exact_match {
-            extract_direct(client, parser, real_name, out_path, concurrency, |a, b| {
-                on_progress(a, b)
-            })
+            extract_direct_cancellable(
+                client,
+                parser,
+                real_name,
+                out_path,
+                concurrency,
+                cancel,
+                &mut *on_progress,
+            )
             .await?;
             return Ok(true);
         }
 
-        if parser.files.contains_key("payload.bin")
-            && extract_payload_partition(
+        if parser.files.contains_key("payload.bin") {
+            match extract_payload_partition_cancellable(
                 client.clone(),
                 parser,
                 partition_name,
                 out_path,
                 concurrency,
+                cancel.clone(),
                 &mut *on_progress,
             )
             .await
-            .is_ok()
-        {
-            return Ok(true);
+            {
+                Ok(()) => return Ok(true),
+                Err(MiError::Cancelled) => return Err(MiError::Cancelled),
+                Err(_) => {}
+            }
         }
 
         let nested: Vec<String> = parser
@@ -235,20 +280,23 @@ fn find_and_extract<'a>(
                 let comp_size = parser.files[&zname].comp_size;
                 let sub = Arc::new(SubRangeClient::new(client.clone(), data_start, comp_size));
                 let mut sub_parser = RemoteZipParser::new(sub.clone());
-                if sub_parser.parse().await.is_ok()
-                    && find_and_extract(
+                if sub_parser.parse().await.is_ok() {
+                    match find_and_extract(
                         sub,
                         &sub_parser,
                         filename,
                         partition_name,
                         out_path,
                         concurrency,
+                        cancel.clone(),
                         on_progress,
                     )
                     .await
-                    .unwrap_or(false)
-                {
-                    return Ok(true);
+                    {
+                        Ok(true) => return Ok(true),
+                        Err(MiError::Cancelled) => return Err(MiError::Cancelled),
+                        _ => {}
+                    }
                 }
             }
         }

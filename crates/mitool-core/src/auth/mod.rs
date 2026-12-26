@@ -13,4 +13,4 @@ pub use region::{
     zone_to_unlock_domain, ALL_ZONES,
 };
 pub use service::{compute_client_sign, get_service, ServiceAuth, ServiceData};
-pub use session::{PassToken, SessionStore};
+pub use session::{validate_sid, PassToken, SessionStore};

@@ -63,10 +63,10 @@ impl RemoteZipParser {
             }
         }
 
-        let cd_data = self
-            .client
-            .fetch_range(cd_offset, cd_offset + cd_size)
-            .await?;
+        let cd_end = cd_offset
+            .checked_add(cd_size)
+            .ok_or_else(|| MiError::Archive("ZIP central directory offset overflow".into()))?;
+        let cd_data = self.client.fetch_range(cd_offset, cd_end).await?;
 
         let mut pos = 0usize;
         while pos + 46 <= cd_data.len() {
@@ -141,10 +141,11 @@ impl RemoteZipParser {
             .files
             .get(fname)
             .ok_or_else(|| MiError::Archive(format!("Entry '{fname}' not found in ZIP")))?;
-        let head = self
-            .client
-            .fetch_range(info.lh_offset, info.lh_offset + 30)
-            .await?;
+        let hdr_end = info
+            .lh_offset
+            .checked_add(30)
+            .ok_or_else(|| MiError::Archive("ZIP local header offset overflow".into()))?;
+        let head = self.client.fetch_range(info.lh_offset, hdr_end).await?;
         if head.len() < 30 || &head[0..4] != b"PK\x03\x04" {
             return Err(MiError::Archive(format!(
                 "Invalid local file header for '{fname}'"
@@ -152,7 +153,10 @@ impl RemoteZipParser {
         }
         let n_len = u16::from_le_bytes(head[26..28].try_into().unwrap()) as u64;
         let x_len = u16::from_le_bytes(head[28..30].try_into().unwrap()) as u64;
-        Ok(info.lh_offset + 30 + n_len + x_len)
+        hdr_end
+            .checked_add(n_len)
+            .and_then(|v| v.checked_add(x_len))
+            .ok_or_else(|| MiError::Archive("ZIP data offset overflow".into()))
     }
 }
 

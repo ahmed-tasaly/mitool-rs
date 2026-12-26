@@ -199,12 +199,19 @@ impl CommunityClient {
             ver.name()
         );
 
-        let http = reqwest::Client::builder()
-            .user_agent("okhttp/4.12.0")
-            .gzip(true)
-            .tcp_keepalive(Some(std::time::Duration::from_secs(30)))
-            .timeout(std::time::Duration::from_secs(15))
-            .build()?;
+        static COMMUNITY_HTTP: std::sync::OnceLock<reqwest::Client> = std::sync::OnceLock::new();
+        let http = if let Some(c) = COMMUNITY_HTTP.get() {
+            c.clone()
+        } else {
+            let built = reqwest::Client::builder()
+                .user_agent("okhttp/4.12.0")
+                .gzip(true)
+                .tcp_keepalive(Some(std::time::Duration::from_secs(30)))
+                .timeout(std::time::Duration::from_secs(15))
+                .build()?;
+            let _ = COMMUNITY_HTTP.set(built);
+            COMMUNITY_HTTP.get().expect("client initialized").clone()
+        };
 
         Ok(Self {
             http,

@@ -11,6 +11,6 @@ pub use commands::{
     FlashableRom, SideloadProgress,
 };
 pub use ota::{
-    compute_file_hashes, extract_validate, ota_encrypt, ota_decrypt, validate_decrypt,
-    validate_request, FileHashes, ValidateEntry,
+    compute_file_hashes, compute_file_hashes_async, extract_validate, ota_decrypt, ota_encrypt,
+    validate_decrypt, validate_request, FileHashes, ValidateEntry,
 };

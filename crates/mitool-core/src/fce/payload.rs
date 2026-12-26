@@ -2,7 +2,7 @@ use serde::{Deserialize, Serialize};
 use std::fs::File;
 use std::io::{Cursor, Read, Seek, SeekFrom, Write};
 use std::path::Path;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use tokio::sync::Semaphore;
 
@@ -233,6 +233,30 @@ pub async fn extract_payload_partition<F>(
     partition_name: &str,
     out_path: &Path,
     concurrency: usize,
+    on_progress: F,
+) -> Result<()>
+where
+    F: FnMut(u64, u64),
+{
+    extract_payload_partition_cancellable(
+        client,
+        parser,
+        partition_name,
+        out_path,
+        concurrency,
+        None,
+        on_progress,
+    )
+    .await
+}
+
+pub async fn extract_payload_partition_cancellable<F>(
+    client: Arc<dyn RangeReader>,
+    parser: &RemoteZipParser,
+    partition_name: &str,
+    out_path: &Path,
+    concurrency: usize,
+    cancel: Option<Arc<AtomicBool>>,
     mut on_progress: F,
 ) -> Result<()>
 where
@@ -270,7 +294,7 @@ where
             continue;
         }
         let s = op.data_offset;
-        let e = s + op.data_length;
+        let e = s.saturating_add(op.data_length);
         if cur_ops.is_empty() {
             cur_ops.push(op);
             b_start = s;
@@ -299,19 +323,47 @@ where
         let f = file.clone();
         let s = sem.clone();
         let comp_counter = completed.clone();
+        let cancel_flag = cancel.clone();
         handles.push(tokio::spawn(async move {
-            let _permit = s.acquire().await.unwrap();
+            let _permit = s
+                .acquire()
+                .await
+                .map_err(|_| MiError::Other("Semaphore closed".into()))?;
+            if cancel_flag
+                .as_ref()
+                .is_some_and(|flag| flag.load(Ordering::Relaxed))
+            {
+                return Err(MiError::Cancelled);
+            }
             let raw = c.fetch_range(base_off + start, base_off + end).await?;
+            let cancel_blocking = cancel_flag.clone();
             tokio::task::spawn_blocking(move || -> Result<()> {
                 for op in ops_in {
-                    let r_start = (op.data_offset - start) as usize;
-                    let r_end = r_start + op.data_length as usize;
-                    let dec = decompress_payload_op(&raw[r_start..r_end], op.op_type)?;
+                    if cancel_blocking
+                        .as_ref()
+                        .is_some_and(|flag| flag.load(Ordering::Relaxed))
+                    {
+                        return Err(MiError::Cancelled);
+                    }
+                    let r_start = (op.data_offset.saturating_sub(start)) as usize;
+                    let r_end = r_start.saturating_add(op.data_length as usize);
+                    let slice = raw.get(r_start..r_end).ok_or_else(|| {
+                        MiError::Archive(format!(
+                            "Payload op slice [{r_start}..{r_end}] out of bounds (fetched {} bytes)",
+                            raw.len()
+                        ))
+                    })?;
+                    let dec = decompress_payload_op(slice, op.op_type)?;
                     let mut ptr = 0usize;
-                    let mut guard = f.lock().unwrap();
+                    let mut guard = f
+                        .lock()
+                        .map_err(|_| MiError::Other("Output file lock poisoned".into()))?;
                     for (sb, nb) in op.dst_extents {
                         let sz = (nb * BLOCK_SIZE) as usize;
                         let end_ptr = (ptr + sz).min(dec.len());
+                        if ptr >= dec.len() {
+                            break;
+                        }
                         guard.seek(SeekFrom::Start(sb * BLOCK_SIZE))?;
                         guard.write_all(&dec[ptr..end_ptr])?;
                         ptr += sz;
@@ -326,8 +378,17 @@ where
     }
 
     for h in handles {
-        let done = h.await.map_err(|e| MiError::Other(e.to_string()))??;
-        on_progress(done, total_batches);
+        match h.await {
+            Ok(Ok(done)) => on_progress(done, total_batches),
+            Ok(Err(e)) => {
+                let _ = std::fs::remove_file(out_path);
+                return Err(e);
+            }
+            Err(e) => {
+                let _ = std::fs::remove_file(out_path);
+                return Err(MiError::Other(e.to_string()));
+            }
+        }
     }
 
     Ok(())

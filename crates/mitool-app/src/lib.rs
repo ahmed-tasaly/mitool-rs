@@ -1,5 +1,9 @@
 pub mod app;
 pub mod cli;
+pub mod events;
+pub mod icons;
+pub mod platform;
+pub mod tasks;
 pub mod theme;
 pub mod views;
 
@@ -7,7 +11,7 @@ pub use app::MiToolApp;
 
 /// Android NativeActivity entry point and JNI bridge to `MainActivity.kt`.
 #[cfg(target_os = "android")]
-mod android_bridge {
+pub(crate) mod android_bridge {
     use jni::objects::{JObject, JString, JValue};
     use jni::JavaVM;
     use std::path::PathBuf;
@@ -68,7 +72,6 @@ mod android_bridge {
         })
     }
 
-    #[allow(dead_code)]
     pub fn open_url(url: &str) {
         let _ = with_activity(|env, activity| {
             let jurl = env.new_string(url).ok()?;
@@ -82,7 +85,6 @@ mod android_bridge {
         });
     }
 
-    #[allow(dead_code)]
     pub fn set_wake_lock(acquire: bool) {
         let method = if acquire {
             "acquireWakeLock"

@@ -1,3 +1,5 @@
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use std::path::Path;
 use std::time::Duration;
 
@@ -14,6 +16,22 @@ const DEFAULT_MAX_DOWNLOAD_SIZE: usize = 256 * 1024 * 1024; // 256 MiB fallback
 pub struct FastbootResponse {
     pub info_lines: Vec<String>,
     pub okay: String,
+}
+
+/// Snapshot of commonly inspected Xiaomi/Android Fastboot device variables.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct FastbootDeviceInfo {
+    pub product: String,
+    pub serialno: String,
+    pub unlocked: String,
+    pub anti: String,
+    pub current_slot: String,
+    pub slot_count: String,
+    pub max_download_size: String,
+    pub secure: String,
+    pub version_bootloader: String,
+    pub battery_voltage: String,
+    pub extra: BTreeMap<String, String>,
 }
 
 impl FastbootResponse {
@@ -286,8 +304,53 @@ impl FastbootClient {
         self.command("reboot-bootloader").await
     }
 
+    pub async fn reboot_fastboot(&self) -> Result<FastbootResponse> {
+        self.command("reboot-fastboot").await
+    }
+
     pub async fn continue_boot(&self) -> Result<FastbootResponse> {
         self.command("continue").await
+    }
+
+    /// Query standard Fastboot variables (`product`, `serialno`, `unlocked`, `anti`, slots, etc.).
+    pub async fn read_device_info(&self) -> FastbootDeviceInfo {
+        let mut info = FastbootDeviceInfo::default();
+        let vars = [
+            "product",
+            "serialno",
+            "unlocked",
+            "anti",
+            "current-slot",
+            "slot-count",
+            "max-download-size",
+            "secure",
+            "version-bootloader",
+            "battery-voltage",
+        ];
+        for var in vars {
+            if let Ok(val) = self.getvar(var).await {
+                let v = val.trim().to_string();
+                if v.is_empty() {
+                    continue;
+                }
+                match var {
+                    "product" => info.product = v,
+                    "serialno" => info.serialno = v,
+                    "unlocked" => info.unlocked = v,
+                    "anti" => info.anti = v,
+                    "current-slot" => info.current_slot = v,
+                    "slot-count" => info.slot_count = v,
+                    "max-download-size" => info.max_download_size = v,
+                    "secure" => info.secure = v,
+                    "version-bootloader" => info.version_bootloader = v,
+                    "battery-voltage" => info.battery_voltage = v,
+                    _ => {
+                        info.extra.insert(var.to_string(), v);
+                    }
+                }
+            }
+        }
+        info
     }
 }
 

@@ -13,10 +13,7 @@ pub const REGION_URL: &str = "https://account.xiaomi.com/pass/user/login/region"
 pub const CONFIG_URL: &str = "https://account.xiaomi.com/pass2/config";
 pub const LONGPOLLING_URL: &str = "https://account.xiaomi.com/longPolling/loginUrl";
 pub const CONFIGURATION_URL: &str = "https://api.account.xiaomi.com/pass/configuration";
-pub const PROFILE_HOME_URL: &str = "https://account.xiaomi.com/pass2/profile/home";
-pub const SECURITY_HOME_URL: &str = "https://account.xiaomi.com/pass2/security/home";
 
-pub const SID_PASSPORT: &str = "passport";
 pub const SID_UNLOCK: &str = "unlockApi";
 pub const SID_COMMUNITY: &str = "18n_bbs_global";
 
@@ -106,4 +103,21 @@ pub fn shared_no_redirect_client() -> Result<&'static reqwest::Client> {
         .map_err(MiError::Network)?;
     let _ = CLIENT.set(built);
     Ok(CLIENT.get().expect("client initialized"))
+}
+
+/// Extract `name=value` cookie pairs from HTTP `Set-Cookie` headers.
+pub fn extract_cookies_from_headers(
+    headers: &reqwest::header::HeaderMap,
+) -> std::collections::HashMap<String, String> {
+    let mut map = std::collections::HashMap::new();
+    for val in headers.get_all(reqwest::header::SET_COOKIE) {
+        if let Ok(s) = val.to_str() {
+            if let Some(pair) = s.split(';').next() {
+                if let Some((k, v)) = pair.split_once('=') {
+                    map.insert(k.trim().to_string(), v.trim().to_string());
+                }
+            }
+        }
+    }
+    map
 }

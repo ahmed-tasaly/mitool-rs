@@ -1,9 +1,13 @@
-use futures::future::BoxFuture;
 use reqwest::header::{ACCEPT_ENCODING, ACCEPT_RANGES, CONTENT_LENGTH, CONTENT_RANGE, RANGE};
-use std::sync::Arc;
+use std::future::Future;
+use std::pin::Pin;
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use crate::error::{MiError, Result};
+
+/// Heap-allocated `Send` future alias (avoids pulling in the full `futures` crate).
+pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
 /// Abstraction over byte-range data sources (HTTP URLs, nested ZIP sub-ranges, or in-memory buffers).
 pub trait RangeReader: Send + Sync {
@@ -20,11 +24,18 @@ pub struct HttpRangeClient {
 
 impl HttpRangeClient {
     pub fn new(url: &str, concurrency: usize) -> Result<Self> {
-        let http = reqwest::Client::builder()
-            .user_agent("fcetool")
-            .timeout(Duration::from_secs(60))
-            .pool_max_idle_per_host(concurrency.max(4))
-            .build()?;
+        static RANGE_HTTP: OnceLock<reqwest::Client> = OnceLock::new();
+        let http = if let Some(c) = RANGE_HTTP.get() {
+            c.clone()
+        } else {
+            let built = reqwest::Client::builder()
+                .user_agent("fcetool")
+                .timeout(Duration::from_secs(60))
+                .pool_max_idle_per_host(32)
+                .build()?;
+            let _ = RANGE_HTTP.set(built);
+            RANGE_HTTP.get().expect("client initialized").clone()
+        };
         Ok(Self {
             url: url.to_string(),
             http,

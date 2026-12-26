@@ -130,7 +130,7 @@ where
             } else if remaining_ms > 20 {
                 tokio::time::sleep(Duration::from_millis(1)).await;
             } else {
-                std::thread::sleep(Duration::from_micros(100));
+                tokio::task::yield_now().await;
             }
         }
 

@@ -78,7 +78,8 @@ class UsbHelper(private val context: Context) {
         } else {
             0
         }
-        val pi = PendingIntent.getBroadcast(context, 0, Intent(permissionAction), flags)
+        val permIntent = Intent(permissionAction).setPackage(context.packageName)
+        val pi = PendingIntent.getBroadcast(context, 0, permIntent, flags)
         usbManager.requestPermission(device, pi)
         return -1
     }

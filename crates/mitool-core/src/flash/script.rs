@@ -1,6 +1,7 @@
 use regex::Regex;
 use serde::{Deserialize, Serialize};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
+use std::sync::OnceLock;
 
 use crate::error::{MiError, Result};
 
@@ -52,10 +53,15 @@ pub fn parse_flash_script(script_path: &Path) -> Result<Vec<FlashStep>> {
 }
 
 pub fn parse_flash_script_str(content: &str, rom_dir: &Path) -> Result<Vec<FlashStep>> {
-    let product_re =
-        Regex::new(r#"(?i)product\s*:\s*\*?([A-Za-z0-9_.\-]+)"#).map_err(|e| MiError::ScriptParse(e.to_string()))?;
-    let anti_re =
-        Regex::new(r#"(?i)CURRENT_ANTI_VER\s*=\s*(\d+)"#).map_err(|e| MiError::ScriptParse(e.to_string()))?;
+    static PRODUCT_RE: OnceLock<Regex> = OnceLock::new();
+    static ANTI_RE: OnceLock<Regex> = OnceLock::new();
+
+    let product_re = PRODUCT_RE.get_or_init(|| {
+        Regex::new(r#"(?i)product\s*:\s*\*?([A-Za-z0-9_.\-]+)"#).expect("valid product regex")
+    });
+    let anti_re = ANTI_RE.get_or_init(|| {
+        Regex::new(r#"(?i)CURRENT_ANTI_VER\s*=\s*(\d+)"#).expect("valid anti regex")
+    });
 
     let mut steps = Vec::new();
 
@@ -130,7 +136,7 @@ pub fn parse_flash_script_str(content: &str, rom_dir: &Path) -> Result<Vec<Flash
         match args[0].to_ascii_lowercase().as_str() {
             "flash" if args.len() >= 3 => {
                 let partition = args[1].to_string();
-                let image_path = resolve_rom_image_path(args[2], rom_dir);
+                let image_path = resolve_rom_image_path(args[2], rom_dir)?;
                 steps.push(FlashStep::Flash {
                     partition,
                     image_path,
@@ -191,7 +197,7 @@ fn tokenize_fastboot_line(line: &str) -> Vec<String> {
     tokens
 }
 
-fn resolve_rom_image_path(raw: &str, rom_dir: &Path) -> PathBuf {
+fn resolve_rom_image_path(raw: &str, rom_dir: &Path) -> Result<PathBuf> {
     let mut s = raw
         .replace("$(dirname $0)/", "")
         .replace("`dirname $0`/", "")
@@ -201,5 +207,22 @@ fn resolve_rom_image_path(raw: &str, rom_dir: &Path) -> PathBuf {
         s = stripped.to_string();
     }
     let trimmed = s.trim_start_matches('/');
-    rom_dir.join(trimmed)
+    let mut rel = PathBuf::new();
+    for comp in Path::new(trimmed).components() {
+        match comp {
+            Component::Normal(p) => rel.push(p),
+            Component::CurDir => continue,
+            Component::ParentDir | Component::RootDir | Component::Prefix(_) => {
+                return Err(MiError::ScriptParse(format!(
+                    "Unsafe image path in flash script: '{raw}'"
+                )));
+            }
+        }
+    }
+    if rel.as_os_str().is_empty() {
+        return Err(MiError::ScriptParse(format!(
+            "Empty image path in flash script: '{raw}'"
+        )));
+    }
+    Ok(rom_dir.join(rel))
 }

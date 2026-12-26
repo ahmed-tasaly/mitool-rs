@@ -2,7 +2,11 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 use crate::app::{AppTab, MiToolApp};
-use crate::theme::{badge, card, danger_button, primary_button, DANGER, MI_ORANGE, SUCCESS, TEXT_SECONDARY, WARNING};
+use crate::theme::{
+    badge, card, danger_button, inset_panel, page_header, primary_button, secondary_button,
+    status_dot_badge, ACCENT, DANGER, INFO, SUCCESS, TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY,
+    WARNING,
+};
 use mitool_core::community::{ApplyOutcome, StateOutcome};
 
 pub struct CommunityViewState {
@@ -21,12 +25,12 @@ pub struct CommunityViewState {
     pub status_line: String,
 }
 
-impl Default for CommunityViewState {
-    fn default() -> Self {
+impl CommunityViewState {
+    pub fn new(delay_ms: String, repeat_daily: bool) -> Self {
         Self {
             busy: false,
-            delay_ms: "500".into(),
-            repeat_daily: true,
+            delay_ms,
+            repeat_daily,
             state: None,
             last_apply: None,
             info_json: None,
@@ -41,41 +45,51 @@ impl Default for CommunityViewState {
     }
 }
 
+enum CommunityAction {
+    GoAccount,
+    CheckState,
+    FetchInfo,
+    ApplyNow,
+    StartScheduler { delay_ms: i64, repeat: bool },
+    StopScheduler,
+}
+
 pub fn show(app: &mut MiToolApp, ui: &mut egui::Ui) {
-    ui.heading("Mi Community & Auto-Apply");
-    ui.label(
-        egui::RichText::new(
-            "Check bootloader unlock authorization status, apply manually, or run the precision SNTP midnight (GMT+8) scheduler.",
-        )
-        .color(TEXT_SECONDARY),
+    page_header(
+        ui,
+        "Mi Community & Midnight Auto-Apply",
+        "Check bootloader unlock authorization status, apply manually, or run the precision SNTP 00:00:00 GMT+8 scheduler with keep-alive warm-up.",
     );
-    ui.add_space(10.0);
 
     let has_session = app.community_session.is_some();
+    let mut action: Option<CommunityAction> = None;
 
     card(ui, |ui| {
-        ui.horizontal(|ui| {
-            ui.label(egui::RichText::new("Account Status").strong());
+        ui.horizontal_wrapped(|ui| {
+            ui.label(egui::RichText::new("Account Status").color(TEXT_PRIMARY).strong());
             if has_session {
-                badge(ui, "Mi Community Ready", SUCCESS);
+                status_dot_badge(ui, "Mi Community Ready", SUCCESS);
             } else {
-                badge(ui, "Sign In Required", WARNING);
-                if ui.button("Go to Account").clicked() {
-                    app.active_tab = AppTab::Account;
+                status_dot_badge(ui, "Sign In Required", WARNING);
+                if secondary_button(ui, "Go to Account").clicked() {
+                    action = Some(CommunityAction::GoAccount);
                 }
             }
         });
+        ui.add_space(6.0);
         ui.separator();
-        ui.horizontal(|ui| {
+        ui.add_space(8.0);
+
+        ui.horizontal_wrapped(|ui| {
             ui.add_enabled_ui(has_session && !app.community.busy, |ui| {
-                if ui.button("Check Unlock Status").clicked() {
-                    app.spawn_community_check();
+                if secondary_button(ui, "Check Unlock Status").clicked() {
+                    action = Some(CommunityAction::CheckState);
                 }
-                if ui.button("Fetch Account Info").clicked() {
-                    app.spawn_community_info();
+                if secondary_button(ui, "Fetch Account Info").clicked() {
+                    action = Some(CommunityAction::FetchInfo);
                 }
                 if primary_button(ui, "Apply Now").clicked() {
-                    app.spawn_community_apply_now();
+                    action = Some(CommunityAction::ApplyNow);
                 }
             });
             if app.community.busy {
@@ -84,15 +98,17 @@ pub fn show(app: &mut MiToolApp, ui: &mut egui::Ui) {
         });
 
         if let Some(st) = &app.community.state {
-            ui.add_space(8.0);
+            ui.add_space(10.0);
             let col = match st.code {
                 1 => SUCCESS,
-                2 => MI_ORANGE,
+                2 => INFO,
                 _ => WARNING,
             };
-            ui.horizontal(|ui| {
-                badge(ui, &format!("STATE {}", st.code), col);
-                ui.label(&st.message);
+            inset_panel(ui, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    badge(ui, &format!("STATE {}", st.code), col);
+                    ui.label(egui::RichText::new(&st.message).color(TEXT_PRIMARY));
+                });
             });
         }
 
@@ -103,17 +119,21 @@ pub fn show(app: &mut MiToolApp, ui: &mut egui::Ui) {
                 3 => WARNING,
                 _ => DANGER,
             };
-            ui.horizontal(|ui| {
-                badge(ui, &format!("APPLY {}", ap.code), col);
-                ui.label(&ap.message);
+            inset_panel(ui, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    badge(ui, &format!("APPLY {}", ap.code), col);
+                    ui.label(egui::RichText::new(&ap.message).color(TEXT_PRIMARY));
+                });
             });
         }
 
         if let Some(info) = &app.community.info_json {
-            ui.add_space(6.0);
+            ui.add_space(8.0);
             egui::CollapsingHeader::new("Raw Community Account Info").show(ui, |ui| {
-                egui::ScrollArea::vertical().max_height(160.0).show(ui, |ui| {
-                    ui.monospace(info);
+                inset_panel(ui, |ui| {
+                    egui::ScrollArea::vertical().max_height(160.0).show(ui, |ui| {
+                        ui.monospace(info);
+                    });
                 });
             });
         }
@@ -121,59 +141,115 @@ pub fn show(app: &mut MiToolApp, ui: &mut egui::Ui) {
 
     ui.add_space(12.0);
     card(ui, |ui| {
-        ui.horizontal(|ui| {
-            ui.label(egui::RichText::new("Precision Midnight Auto-Apply Scheduler (GMT+8)").strong());
+        ui.horizontal_wrapped(|ui| {
+            ui.label(
+                egui::RichText::new("Precision Midnight Scheduler (GMT+8)")
+                    .color(TEXT_PRIMARY)
+                    .strong(),
+            );
             if app.community.scheduler_running {
-                badge(ui, "RUNNING", SUCCESS);
+                status_dot_badge(ui, "Running", SUCCESS);
             } else {
-                badge(ui, "STOPPED", TEXT_SECONDARY);
+                status_dot_badge(ui, "Idle", TEXT_MUTED);
             }
             if app.community.warmed_up {
-                badge(ui, "CONNECTION WARMED", MI_ORANGE);
+                badge(ui, "CONNECTION WARMED", INFO);
             }
         });
+        ui.add_space(6.0);
         ui.separator();
-
-        ui.horizontal(|ui| {
-            ui.label("Lead delay before 00:00:00 GMT+8 (ms):");
-            ui.add(egui::TextEdit::singleline(&mut app.community.delay_ms).desired_width(90.0));
-            ui.checkbox(&mut app.community.repeat_daily, "Retry daily until granted");
-        });
-
         ui.add_space(8.0);
-        ui.columns(3, |cols| {
-            cols[0].label(egui::RichText::new("Beijing Time (NTP)").color(TEXT_SECONDARY).small());
-            cols[0].label(egui::RichText::new(&app.community.beijing_clock).monospace().size(18.0));
 
-            cols[1].label(egui::RichText::new("Target Fire Time").color(TEXT_SECONDARY).small());
-            cols[1].label(egui::RichText::new(&app.community.target_time).monospace().size(18.0));
-
-            cols[2].label(egui::RichText::new("Countdown").color(TEXT_SECONDARY).small());
-            cols[2].label(
-                egui::RichText::new(&app.community.remaining_text)
-                    .monospace()
-                    .size(18.0)
-                    .color(MI_ORANGE),
-            );
+        let delay_parsed = app.community.delay_ms.trim().parse::<i64>();
+        ui.horizontal_wrapped(|ui| {
+            ui.label(egui::RichText::new("Lead offset before 00:00:00 GMT+8 (ms):").color(TEXT_SECONDARY));
+            if ui
+                .add(egui::TextEdit::singleline(&mut app.community.delay_ms).desired_width(84.0))
+                .changed()
+            {
+                app.prefs.community_delay_ms = app.community.delay_ms.clone();
+            }
+            if delay_parsed.is_err() {
+                badge(ui, "Invalid number", DANGER);
+            }
+            if ui
+                .checkbox(&mut app.community.repeat_daily, "Retry daily until granted")
+                .changed()
+            {
+                app.prefs.community_repeat_daily = app.community.repeat_daily;
+            }
         });
 
         ui.add_space(10.0);
-        ui.horizontal(|ui| {
+        ui.columns(3, |cols| {
+            inset_panel(&mut cols[0], |ui| {
+                ui.set_width(ui.available_width());
+                ui.label(egui::RichText::new("BEIJING TIME (NTP)").color(TEXT_MUTED).size(10.5).strong());
+                ui.add_space(2.0);
+                ui.label(
+                    egui::RichText::new(&app.community.beijing_clock)
+                        .monospace()
+                        .size(18.0)
+                        .color(TEXT_PRIMARY),
+                );
+            });
+            inset_panel(&mut cols[1], |ui| {
+                ui.set_width(ui.available_width());
+                ui.label(egui::RichText::new("TARGET FIRE TIME").color(TEXT_MUTED).size(10.5).strong());
+                ui.add_space(2.0);
+                ui.label(
+                    egui::RichText::new(&app.community.target_time)
+                        .monospace()
+                        .size(18.0)
+                        .color(TEXT_PRIMARY),
+                );
+            });
+            inset_panel(&mut cols[2], |ui| {
+                ui.set_width(ui.available_width());
+                ui.label(egui::RichText::new("COUNTDOWN").color(TEXT_MUTED).size(10.5).strong());
+                ui.add_space(2.0);
+                ui.label(
+                    egui::RichText::new(&app.community.remaining_text)
+                        .monospace()
+                        .size(18.0)
+                        .color(ACCENT),
+                );
+            });
+        });
+
+        ui.add_space(10.0);
+        ui.horizontal_wrapped(|ui| {
             if !app.community.scheduler_running {
-                ui.add_enabled_ui(has_session, |ui| {
+                ui.add_enabled_ui(has_session && delay_parsed.is_ok(), |ui| {
                     if primary_button(ui, "Start Auto-Apply").clicked() {
-                        let delay_ms = app.community.delay_ms.trim().parse::<i64>().unwrap_or(500);
-                        let repeat = app.community.repeat_daily;
-                        app.spawn_community_scheduler(delay_ms, repeat);
+                        action = Some(CommunityAction::StartScheduler {
+                            delay_ms: delay_parsed.unwrap_or(500).clamp(-60_000, 60_000),
+                            repeat: app.community.repeat_daily,
+                        });
                     }
                 });
             } else if danger_button(ui, "Stop Scheduler").clicked() {
-                app.community.cancel_flag.store(true, Ordering::Relaxed);
-                app.community.status_line = "Stopping scheduler...".into();
+                action = Some(CommunityAction::StopScheduler);
             }
             if !app.community.status_line.is_empty() {
                 ui.label(egui::RichText::new(&app.community.status_line).color(TEXT_SECONDARY));
             }
         });
     });
+
+    if let Some(act) = action {
+        match act {
+            CommunityAction::GoAccount => app.active_tab = AppTab::Account,
+            CommunityAction::CheckState => app.spawn_community_check(),
+            CommunityAction::FetchInfo => app.spawn_community_info(),
+            CommunityAction::ApplyNow => app.spawn_community_apply_now(),
+            CommunityAction::StartScheduler { delay_ms, repeat } => {
+                app.spawn_community_scheduler(delay_ms, repeat);
+            }
+            CommunityAction::StopScheduler => {
+                app.community.cancel_flag.store(true, Ordering::Relaxed);
+                app.community.status_line = "Stopping scheduler...".into();
+            }
+        }
+    }
 }

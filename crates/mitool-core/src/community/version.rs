@@ -1,5 +1,7 @@
 use regex::Regex;
 use serde::{Deserialize, Serialize};
+use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
 pub const PLAY_STORE_URL: &str =
     "https://play.google.com/store/apps/details?id=com.mi.global.bbs&hl=en&gl=us";
@@ -41,8 +43,15 @@ impl AppVersion {
 
 /// Extract the Mi Community version string from Google Play HTML `AF_initDataCallback` `ds:5`.
 pub fn parse_version_from_play_html(html: &str) -> Option<AppVersion> {
-    let cb_re = Regex::new(r"(?s)AF_initDataCallback[\s\S]*?</script").ok()?;
-    let data_re = Regex::new(r"(?s)data:([\s\S]*?),\s*sideChannel:\s*\{\}\}\);</").ok()?;
+    static CB_RE: OnceLock<Regex> = OnceLock::new();
+    static DATA_RE: OnceLock<Regex> = OnceLock::new();
+
+    let cb_re = CB_RE.get_or_init(|| {
+        Regex::new(r"(?s)AF_initDataCallback[\s\S]*?</script").expect("valid cb regex")
+    });
+    let data_re = DATA_RE.get_or_init(|| {
+        Regex::new(r"(?s)data:([\s\S]*?),\s*sideChannel:\s*\{\}\}\);</").expect("valid data regex")
+    });
 
     for m in cb_re.find_iter(html) {
         let block = m.as_str();
@@ -67,14 +76,25 @@ pub fn parse_version_from_play_html(html: &str) -> Option<AppVersion> {
     None
 }
 
-/// Fetch the latest Mi Community app version from Google Play, falling back to `5.4.11`.
+/// Fetch the latest Mi Community app version from Google Play (cached for 1 hour), falling back to `5.4.11`.
 pub async fn fetch_latest_version() -> AppVersion {
-    static PLAY_HTTP_CLIENT: std::sync::OnceLock<reqwest::Client> = std::sync::OnceLock::new();
+    const CACHE_TTL: Duration = Duration::from_secs(3600);
+    static VERSION_CACHE: OnceLock<Mutex<Option<(Instant, AppVersion)>>> = OnceLock::new();
+    let cache = VERSION_CACHE.get_or_init(|| Mutex::new(None));
+    if let Ok(guard) = cache.lock() {
+        if let Some((ts, ver)) = *guard {
+            if ts.elapsed() < CACHE_TTL {
+                return ver;
+            }
+        }
+    }
+
+    static PLAY_HTTP_CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
     let client = match PLAY_HTTP_CLIENT.get() {
         Some(c) => c,
         None => {
             let Ok(built) = reqwest::Client::builder()
-                .timeout(std::time::Duration::from_secs(12))
+                .timeout(Duration::from_secs(12))
                 .build()
             else {
                 return FALLBACK_VERSION;
@@ -84,11 +104,16 @@ pub async fn fetch_latest_version() -> AppVersion {
         }
     };
 
-    match client.get(PLAY_STORE_URL).send().await {
+    let fetched = match client.get(PLAY_STORE_URL).send().await {
         Ok(resp) => match resp.text().await {
             Ok(html) => parse_version_from_play_html(&html).unwrap_or(FALLBACK_VERSION),
             Err(_) => FALLBACK_VERSION,
         },
         Err(_) => FALLBACK_VERSION,
+    };
+
+    if let Ok(mut guard) = cache.lock() {
+        *guard = Some((Instant::now(), fetched));
     }
+    fetched
 }

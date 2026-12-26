@@ -6,11 +6,12 @@ use mitool_core::assistant::adb_usb::{
     decode_adb_packet, encode_adb_packet, parse_lis2_entries, ADB_CNXN,
 };
 use mitool_core::assistant::ota::{extract_validate, ota_decrypt, ota_encrypt};
-use mitool_core::auth::config::parse_xiaomi_json;
+use mitool_core::auth::config::{extract_cookies_from_headers, parse_xiaomi_json};
 use mitool_core::auth::region::{
     match_zone_in_idc_json, region_to_zone, zone_to_unlock_domain,
 };
 use mitool_core::auth::service::compute_client_sign;
+use mitool_core::auth::session::{validate_sid, PassToken, SessionStore};
 use mitool_core::community::api::{check_code_response, parse_apply, parse_info, parse_state};
 use mitool_core::community::ntp::{decode_sntp_response, encode_sntp_request};
 use mitool_core::community::scheduler::next_midnight_target;
@@ -18,6 +19,7 @@ use mitool_core::community::version::parse_version_from_play_html;
 use mitool_core::fce::fasturl::fasturl;
 use mitool_core::fce::payload::{decompress_payload_op, parse_payload_manifest, OP_REPLACE};
 use mitool_core::fce::range_client::MemoryRangeReader;
+use mitool_core::fce::safe_output_filename;
 use mitool_core::fce::zip_parser::RemoteZipParser;
 use mitool_core::flash::rom::{extract_rom_tgz, safe_strip_member_path};
 use mitool_core::flash::script::{parse_flash_script_str, FlashStep};
@@ -356,4 +358,71 @@ fn test_fastboot_token_and_sparse_split() {
     .unwrap();
     assert_eq!(streamed, chunks.len());
     let _ = std::fs::remove_file(&tmp);
+}
+
+#[test]
+fn test_session_store_security_and_redaction() {
+    assert!(validate_sid("unlockApi").is_ok());
+    assert!(validate_sid("18n_bbs_global").is_ok());
+    assert!(validate_sid("").is_err());
+    assert!(validate_sid("../etc/passwd").is_err());
+    assert!(validate_sid("a/b").is_err());
+    assert!(validate_sid("..").is_err());
+
+    let tok = PassToken {
+        device_id: "dev123".into(),
+        pass_token: "super_secret_token_value".into(),
+        user_id: "42".into(),
+    };
+    let dbg = format!("{tok:?}");
+    assert!(!dbg.contains("super_secret_token_value"));
+    assert!(dbg.contains("[REDACTED]"));
+
+    let tmp = std::env::temp_dir().join(format!("mitool_sess_test_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp);
+    let store = SessionStore::new(&tmp);
+    store.save("unlockApi", &tok).unwrap();
+    let loaded = store.load("unlockApi").unwrap().unwrap();
+    assert_eq!(loaded, tok);
+    assert!(store.load("../escape").is_err());
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let path = store.session_path("unlockApi").unwrap();
+        let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600);
+    }
+
+    assert!(store.delete("unlockApi").unwrap());
+    assert!(store.load("unlockApi").unwrap().is_none());
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn test_security_sanitizers_and_cookies() {
+    // FCE filename sanitizer
+    assert_eq!(safe_output_filename("boot.img").unwrap(), "boot.img");
+    assert!(safe_output_filename("../boot.img").is_err());
+    assert!(safe_output_filename("dir/boot.img").is_err());
+    assert!(safe_output_filename("..").is_err());
+    assert!(safe_output_filename("").is_err());
+
+    // Flash script traversal rejection
+    let evil = "fastboot $* flash boot ../../etc/shadow\n";
+    assert!(parse_flash_script_str(evil, Path::new("/rom")).is_err());
+
+    // Shared cookie header extractor
+    let mut headers = reqwest::header::HeaderMap::new();
+    headers.append(
+        reqwest::header::SET_COOKIE,
+        "userId=12345; Path=/; HttpOnly".parse().unwrap(),
+    );
+    headers.append(
+        reqwest::header::SET_COOKIE,
+        "passToken=abc=def; Secure".parse().unwrap(),
+    );
+    let map = extract_cookies_from_headers(&headers);
+    assert_eq!(map.get("userId").map(String::as_str), Some("12345"));
+    assert_eq!(map.get("passToken").map(String::as_str), Some("abc=def"));
 }

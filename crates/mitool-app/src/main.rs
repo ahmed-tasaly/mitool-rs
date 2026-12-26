@@ -5,6 +5,7 @@
 
 use clap::Parser;
 use mitool_app::cli::{run_cli, Cli};
+use mitool_app::icons::generate_window_icon;
 use mitool_app::MiToolApp;
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -23,7 +24,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("MiTool-RS — Unified Xiaomi Toolkit")
-            .with_inner_size([1120.0, 740.0])
+            .with_icon(generate_window_icon())
+            .with_inner_size([1160.0, 760.0])
             .with_min_inner_size([360.0, 520.0]),
         ..Default::default()
     };

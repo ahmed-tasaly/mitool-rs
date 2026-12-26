@@ -81,6 +81,11 @@ pub enum Commands {
         #[arg(long, default_value = "flash_all")]
         script: String,
     },
+    /// Pure-Rust Fastboot device toolkit (info, getvar, flash-part, erase, set-active, oem, reboot)
+    Fastboot {
+        #[command(subcommand)]
+        action: FastbootCmd,
+    },
     /// Xiaomi Mi Assistant recovery mode operations (MiAssistantTool)
     Assistant {
         #[command(subcommand)]
@@ -93,6 +98,30 @@ pub enum Commands {
     },
     /// Print Linux udev rules for Xiaomi/Qualcomm/Google USB access
     UdevRules,
+}
+
+#[derive(Subcommand, Debug)]
+pub enum FastbootCmd {
+    /// Read common bootloader variables (product, serial, unlocked, anti, slot, max-download-size)
+    Info,
+    /// Query a single Fastboot variable
+    Getvar { name: String },
+    /// Flash a single partition image (.img)
+    FlashPart { partition: String, image: PathBuf },
+    /// Erase a partition
+    Erase { partition: String },
+    /// Switch active A/B slot (a or b)
+    SetActive { slot: String },
+    /// Run a Fastboot OEM command
+    Oem { args: Vec<String> },
+    /// Reboot into Android system
+    Reboot,
+    /// Reboot back into bootloader
+    RebootBootloader,
+    /// Reboot into userspace fastbootd
+    RebootFastboot,
+    /// Continue booting without resetting
+    ContinueBoot,
 }
 
 #[derive(Subcommand, Debug)]
@@ -216,7 +245,7 @@ pub fn run_cli(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
                     let qr = client.start_qr_login(&init).await?;
                     println!("{}", qr.qr_tips);
                     println!("Login URL: {}", qr.login_url);
-                    let _ = open::that(&qr.login_url);
+                    crate::platform::open_url(&qr.login_url);
                     println!("Waiting for login completion...");
                     let token = client.poll_qr_login(&qr).await?;
                     SessionStore::default_store().save(&sid, &token)?;
@@ -386,6 +415,71 @@ pub fn run_cli(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
                     FlashEvent::Completed => println!("\nFlashing complete!"),
                 })
                 .await?;
+            }
+            Commands::Fastboot { action } => {
+                let fastboot = FastbootClient::open(None)?;
+                match action {
+                    FastbootCmd::Info => {
+                        let info = fastboot.read_device_info().await;
+                        println!("Product:            {}", info.product);
+                        println!("Serial:             {}", info.serialno);
+                        println!("Unlocked:           {}", info.unlocked);
+                        println!("Anti-Rollback:      {}", info.anti);
+                        println!("Current Slot:       {}", info.current_slot);
+                        println!("Slot Count:         {}", info.slot_count);
+                        println!("Max Download Size:  {}", info.max_download_size);
+                        println!("Secure Boot:        {}", info.secure);
+                        println!("Bootloader Version: {}", info.version_bootloader);
+                        println!("Battery Voltage:    {}", info.battery_voltage);
+                    }
+                    FastbootCmd::Getvar { name } => {
+                        let resp = fastboot.command(&format!("getvar:{name}")).await?;
+                        for l in resp.info_lines {
+                            println!("{l}");
+                        }
+                        if !resp.okay.trim().is_empty() {
+                            println!("{name}: {}", resp.okay.trim());
+                        }
+                    }
+                    FastbootCmd::FlashPart { partition, image } => {
+                        fastboot
+                            .flash_partition(&partition, &image, |sent, tot| {
+                                let pct = (sent * 100) / tot.max(1);
+                                print!("\rFlashing {partition}: {pct}%");
+                            })
+                            .await?;
+                        println!("\nFlashed {partition} successfully.");
+                    }
+                    FastbootCmd::Erase { partition } => {
+                        let resp = fastboot.erase(&partition).await?;
+                        println!("Erased {partition}: {}", resp.combined_text());
+                    }
+                    FastbootCmd::SetActive { slot } => {
+                        let resp = fastboot.set_active(&slot).await?;
+                        println!("Active slot set to {slot}: {}", resp.combined_text());
+                    }
+                    FastbootCmd::Oem { args } => {
+                        let joined = args.join(" ");
+                        let resp = fastboot.oem(&joined).await?;
+                        println!("{}", resp.combined_text());
+                    }
+                    FastbootCmd::Reboot => {
+                        let _ = fastboot.reboot().await;
+                        println!("Reboot command sent.");
+                    }
+                    FastbootCmd::RebootBootloader => {
+                        let _ = fastboot.reboot_bootloader().await;
+                        println!("Reboot-bootloader command sent.");
+                    }
+                    FastbootCmd::RebootFastboot => {
+                        let _ = fastboot.reboot_fastboot().await;
+                        println!("Reboot-fastboot command sent.");
+                    }
+                    FastbootCmd::ContinueBoot => {
+                        let _ = fastboot.continue_boot().await;
+                        println!("Continue-boot command sent.");
+                    }
+                }
             }
             Commands::Assistant { action } => {
                 let mut client = MiAssistantClient::connect(None).await?;

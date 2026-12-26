@@ -75,6 +75,38 @@ where
     })
 }
 
+/// Compute MD5 and SHA-1 checksums asynchronously without blocking Tokio worker threads.
+pub async fn compute_file_hashes_async<F>(path: &Path, mut on_progress: F) -> Result<FileHashes>
+where
+    F: FnMut(u64, u64),
+{
+    use tokio::io::AsyncReadExt;
+
+    let total = tokio::fs::metadata(path).await?.len();
+    let mut file = tokio::fs::File::open(path).await?;
+    let mut md5 = Md5::new();
+    let mut sha1 = Sha1::new();
+    let mut buf = vec![0u8; 1024 * 1024];
+    let mut read_total = 0u64;
+
+    loop {
+        let n = file.read(&mut buf).await?;
+        if n == 0 {
+            break;
+        }
+        md5.update(&buf[..n]);
+        sha1.update(&buf[..n]);
+        read_total += n as u64;
+        on_progress(read_total, total);
+    }
+
+    Ok(FileHashes {
+        md5: hex::encode(md5.finalize()),
+        sha1: hex::encode(sha1.finalize()),
+        size: total,
+    })
+}
+
 /// Encrypt a JSON payload for `miotaV3.php`.
 pub fn ota_encrypt(payload: &serde_json::Value) -> Result<String> {
     let raw = serde_json::to_vec(payload)?;
@@ -115,7 +147,7 @@ pub fn validate_decrypt(validate_b64: &str) -> Result<serde_json::Value> {
     let mut padded = vec![0u8; key_size_bytes - m_bytes.len()];
     padded.extend_from_slice(&m_bytes);
 
-    if padded.len() < 3 || padded[0] != 0x00 || padded[1] != 0x01 {
+    if padded.len() < 11 || padded[0] != 0x00 || padded[1] != 0x01 {
         return Err(MiError::Crypto("Invalid PKCS#1 Type 1 padding".into()));
     }
     let sep = padded[2..]
@@ -123,6 +155,12 @@ pub fn validate_decrypt(validate_b64: &str) -> Result<serde_json::Value> {
         .position(|&b| b == 0x00)
         .map(|i| i + 2)
         .ok_or_else(|| MiError::Crypto("Missing PKCS#1 padding separator".into()))?;
+    // RFC 8017: padding string PS must be at least 8 bytes and consist solely of 0xFF
+    if sep < 10 || !padded[2..sep].iter().all(|&b| b == 0xFF) {
+        return Err(MiError::Crypto(
+            "Invalid PKCS#1 Type 1 padding bytes".into(),
+        ));
+    }
 
     let payload = std::str::from_utf8(&padded[sep + 1..])
         .map_err(|e| MiError::Crypto(format!("Validate payload not UTF-8: {e}")))?

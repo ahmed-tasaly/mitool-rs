@@ -108,15 +108,6 @@ impl UsbTransport {
         }
         Ok(out)
     }
-
-    /// Perform a blocking write using the current or temporary runtime.
-    pub fn bulk_write_blocking(&self, data: &[u8], timeout: Duration) -> Result<usize> {
-        futures::executor::block_on(self.bulk_write(data, timeout))
-    }
-
-    pub fn bulk_read_blocking(&self, max_len: usize, timeout: Duration) -> Result<Vec<u8>> {
-        futures::executor::block_on(self.bulk_read(max_len, timeout))
-    }
 }
 
 fn map_transfer_error(err: nusb::transfer::TransferError, ctx: &str) -> MiError {

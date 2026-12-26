@@ -1,12 +1,12 @@
 use md5::{Digest, Md5};
-use reqwest::header::SET_COOKIE;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use url::Url;
 
 use crate::auth::config::{
-    build_http_client, parse_xiaomi_json, BASE_URL, LIST_URL, LONGPOLLING_URL, SEND_EM_TICKET,
-    SEND_PH_TICKET, SERVICELOGINAUTH2_URL, SERVICELOGIN_URL, USERQUOTA_URL, VERIFY_EM, VERIFY_PH,
+    build_http_client, extract_cookies_from_headers, parse_xiaomi_json, BASE_URL, LIST_URL,
+    LONGPOLLING_URL, SEND_EM_TICKET, SEND_PH_TICKET, SERVICELOGINAUTH2_URL, SERVICELOGIN_URL,
+    USERQUOTA_URL, VERIFY_EM, VERIFY_PH,
 };
 use crate::auth::session::PassToken;
 use crate::error::{MiError, Result};
@@ -311,7 +311,11 @@ impl AuthClient {
             let cap_path = json
                 .get("captchaUrl")
                 .and_then(|v| v.as_str())
-                .unwrap_or_else(|| self.last_captcha_url.as_deref().unwrap_or(""));
+                .filter(|s| !s.trim().is_empty())
+                .or(self.last_captcha_url.as_deref())
+                .ok_or_else(|| {
+                    MiError::Auth("Xiaomi requested CAPTCHA but did not provide captchaUrl".into())
+                })?;
             let cap_url = if cap_path.starts_with("http") {
                 cap_path.to_string()
             } else {
@@ -401,7 +405,29 @@ impl AuthClient {
             }
         }
 
-        Ok(AuthStep::Success(extract_pass_token(&cookie_map, &json)?))
+        let token = extract_pass_token(&cookie_map, &json)?;
+        // Clear credential hash from memory once login completes
+        self.last_hash = None;
+        Ok(AuthStep::Success(token))
+    }
+
+    /// Re-fetch the current CAPTCHA image bytes for refresh.
+    pub async fn refresh_captcha_image(&self) -> Result<Vec<u8>> {
+        let url = self
+            .last_captcha_url
+            .as_deref()
+            .ok_or_else(|| MiError::Auth("No active CAPTCHA URL to refresh".into()))?;
+        let sep = if url.contains('?') { '&' } else { '?' };
+        let ts = chrono::Utc::now().timestamp_millis();
+        let bytes = self
+            .client
+            .get(format!("{url}{sep}_t={ts}"))
+            .send()
+            .await?
+            .bytes()
+            .await?
+            .to_vec();
+        Ok(bytes)
     }
 
     /// Check remaining daily SMS/Email 2FA quota.
@@ -448,7 +474,11 @@ impl AuthClient {
                 let cap_path = json
                     .get("captchaUrl")
                     .and_then(|v| v.as_str())
-                    .unwrap_or("");
+                    .filter(|s| !s.trim().is_empty())
+                    .or(self.last_captcha_url.as_deref())
+                    .ok_or_else(|| {
+                        MiError::Auth("2FA CAPTCHA required but captchaUrl is missing".into())
+                    })?;
                 let cap_url = if cap_path.starts_with("http") {
                     cap_path.to_string()
                 } else {
@@ -545,20 +575,6 @@ impl AuthClient {
         }
         self.post_auth2(form).await
     }
-}
-
-fn extract_cookies_from_headers(headers: &reqwest::header::HeaderMap) -> HashMap<String, String> {
-    let mut map = HashMap::new();
-    for val in headers.get_all(SET_COOKIE) {
-        if let Ok(s) = val.to_str() {
-            if let Some(pair) = s.split(';').next() {
-                if let Some((k, v)) = pair.split_once('=') {
-                    map.insert(k.trim().to_string(), v.trim().to_string());
-                }
-            }
-        }
-    }
-    map
 }
 
 fn extract_pass_token(

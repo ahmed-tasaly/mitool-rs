@@ -4,7 +4,7 @@ use std::path::Path;
 
 use crate::assistant::adb_usb::MiAssistantClient;
 use crate::assistant::ota::{
-    compute_file_hashes, extract_validate, validate_decrypt, validate_request,
+    compute_file_hashes_async, extract_validate, validate_decrypt, validate_request,
 };
 use crate::error::{MiError, Result};
 
@@ -252,14 +252,15 @@ where
         percent: 0,
         message: "Computing MD5/SHA1 checksums...".into(),
     });
-    let hashes = compute_file_hashes(zip_path, |done, total| {
+    let hashes = compute_file_hashes_async(zip_path, |done, total| {
         let pct = (done * 100).checked_div(total).unwrap_or(0) as u8;
         on_progress(SideloadProgress {
             phase: 0,
             percent: pct,
             message: format!("Hashing ROM... {pct}%"),
         });
-    })?;
+    })
+    .await?;
 
     on_progress(SideloadProgress {
         phase: 0,

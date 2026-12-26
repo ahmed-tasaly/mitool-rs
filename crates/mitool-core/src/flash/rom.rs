@@ -3,7 +3,7 @@ use serde::{Deserialize, Serialize};
 use std::fs::{self, File};
 use std::io::{BufReader, BufWriter, Read, Write};
 use std::path::{Component, Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use tar::Archive;
 
@@ -176,7 +176,20 @@ pub fn safe_strip_member_path(dest: &Path, member_path: &Path) -> Option<PathBuf
 }
 
 /// Safely extract a `.tgz` fastboot ROM archive into `<parent>/<stem>_extracted`.
-pub fn extract_rom_tgz<F>(archive_path: &Path, mut on_progress: F) -> Result<PathBuf>
+pub fn extract_rom_tgz<F>(archive_path: &Path, on_progress: F) -> Result<PathBuf>
+where
+    F: FnMut(u64, u64, &str),
+{
+    extract_rom_tgz_cancellable(archive_path, None, on_progress)
+}
+
+/// Safely extract a `.tgz` fastboot ROM archive into `<parent>/<stem>_extracted` via atomic staging,
+/// supporting cancellation without destroying any previously extracted valid folder.
+pub fn extract_rom_tgz_cancellable<F>(
+    archive_path: &Path,
+    cancel: Option<&AtomicBool>,
+    mut on_progress: F,
+) -> Result<PathBuf>
 where
     F: FnMut(u64, u64, &str),
 {
@@ -186,61 +199,80 @@ where
         .ok_or_else(|| MiError::Archive("Invalid archive filename".into()))?;
     let parent = archive_path.parent().unwrap_or_else(|| Path::new("."));
     let dest = parent.join(format!("{stem}_extracted"));
+    let staging = parent.join(format!(".{stem}_extracted_staging_{}", std::process::id()));
+
+    if staging.exists() {
+        let _ = fs::remove_dir_all(&staging);
+    }
+    fs::create_dir_all(&staging)?;
+
+    let extract_res: Result<()> = (|| {
+        let total_compressed = fs::metadata(archive_path)?.len().max(1);
+        let file = BufReader::with_capacity(256 * 1024, File::open(archive_path)?);
+        let bytes_read = Arc::new(AtomicU64::new(0));
+        let counting = CountingReader::new(file, bytes_read.clone());
+        let gz = GzDecoder::new(counting);
+        let mut archive = Archive::new(gz);
+
+        let mut copy_buf = vec![0u8; 256 * 1024];
+
+        for entry_res in archive.entries()? {
+            if cancel.is_some_and(|c| c.load(Ordering::Relaxed)) {
+                return Err(MiError::Cancelled);
+            }
+            let mut entry = entry_res?;
+            let raw_path = entry.path()?.into_owned();
+            let Some(target_path) = safe_strip_member_path(&staging, &raw_path) else {
+                continue;
+            };
+
+            let entry_name = target_path
+                .strip_prefix(&staging)
+                .unwrap_or(&target_path)
+                .to_string_lossy()
+                .to_string();
+
+            if entry.header().entry_type().is_dir() {
+                fs::create_dir_all(&target_path)?;
+            } else if entry.header().entry_type().is_file() {
+                if let Some(p) = target_path.parent() {
+                    fs::create_dir_all(p)?;
+                }
+                let mut out_file = BufWriter::with_capacity(256 * 1024, File::create(&target_path)?);
+                loop {
+                    if cancel.is_some_and(|c| c.load(Ordering::Relaxed)) {
+                        return Err(MiError::Cancelled);
+                    }
+                    let n = entry.read(&mut copy_buf)?;
+                    if n == 0 {
+                        break;
+                    }
+                    out_file.write_all(&copy_buf[..n])?;
+                }
+                out_file.flush()?;
+            }
+            let read_so_far = bytes_read.load(Ordering::Relaxed).min(total_compressed);
+            on_progress(read_so_far, total_compressed, &entry_name);
+        }
+
+        if !is_flashable_dir(&staging) {
+            return Err(MiError::Archive(format!(
+                "'{}' is not a valid Xiaomi fastboot ROM archive (missing images/ or flash scripts)",
+                archive_path.display()
+            )));
+        }
+        Ok(())
+    })();
+
+    if let Err(e) = extract_res {
+        let _ = fs::remove_dir_all(&staging);
+        return Err(e);
+    }
 
     if dest.exists() {
         fs::remove_dir_all(&dest)?;
     }
-    fs::create_dir_all(&dest)?;
-
-    let total_compressed = fs::metadata(archive_path)?.len().max(1);
-    let file = BufReader::with_capacity(256 * 1024, File::open(archive_path)?);
-    let bytes_read = Arc::new(AtomicU64::new(0));
-    let counting = CountingReader::new(file, bytes_read.clone());
-    let gz = GzDecoder::new(counting);
-    let mut archive = Archive::new(gz);
-
-    let mut copy_buf = vec![0u8; 256 * 1024];
-
-    for entry_res in archive.entries()? {
-        let mut entry = entry_res?;
-        let raw_path = entry.path()?.into_owned();
-        let Some(target_path) = safe_strip_member_path(&dest, &raw_path) else {
-            continue;
-        };
-
-        let entry_name = target_path
-            .strip_prefix(&dest)
-            .unwrap_or(&target_path)
-            .to_string_lossy()
-            .to_string();
-
-        if entry.header().entry_type().is_dir() {
-            fs::create_dir_all(&target_path)?;
-        } else if entry.header().entry_type().is_file() {
-            if let Some(p) = target_path.parent() {
-                fs::create_dir_all(p)?;
-            }
-            let mut out_file = BufWriter::with_capacity(256 * 1024, File::create(&target_path)?);
-            loop {
-                let n = entry.read(&mut copy_buf)?;
-                if n == 0 {
-                    break;
-                }
-                out_file.write_all(&copy_buf[..n])?;
-            }
-            out_file.flush()?;
-        }
-        let read_so_far = bytes_read.load(Ordering::Relaxed).min(total_compressed);
-        on_progress(read_so_far, total_compressed, &entry_name);
-    }
-
-    if !is_flashable_dir(&dest) {
-        return Err(MiError::Archive(format!(
-            "'{}' is not a valid Xiaomi fastboot ROM archive (missing images/ or flash scripts)",
-            archive_path.display()
-        )));
-    }
-
+    fs::rename(&staging, &dest)?;
     Ok(dest)
 }
 
